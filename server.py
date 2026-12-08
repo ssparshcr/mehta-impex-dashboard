@@ -16,6 +16,7 @@ if str(BASE_DIR) not in sys.path:
 
 import auth
 import engine
+import pdf_report
 
 STATIC_DIR = BASE_DIR / "static"
 PORT = int(os.environ.get("PORT", "8090"))
@@ -140,7 +141,47 @@ class DashboardHandler(BaseHTTPRequestHandler):
             store = engine.ensure_store()
             analysis = engine.analyze_store(store, mode=mode, lookback_months=lookback)
             analysis["current_user"] = auth.public_user(user)
+            analysis["uploads_count"] = len(auth.list_uploads(limit=500))
             return self._send_json(analysis)
+
+        if path == "/api/uploads":
+            user = self._require_perm("can_view")
+            if not user:
+                return
+            return self._send_json({"uploads": auth.list_uploads(250)})
+
+        if path == "/api/uploads/download":
+            user = self._require_perm("can_view")
+            if not user:
+                return
+            uid = qs.get("id", [""])[0].strip()
+            rec, target = auth.get_upload_file(uid)
+            if not rec or not target:
+                return self._send_json({"error": "Uploaded file not found"}, status=404)
+            ctype, _ = mimetypes.guess_type(str(target))
+            return self._send_bytes(
+                target.read_bytes(),
+                ctype or "application/octet-stream",
+                filename=rec.get("original_filename") or rec.get("stored_filename"),
+            )
+
+        if path == "/api/export/pdf":
+            user = self._require_perm("can_export")
+            if not user:
+                return
+            mode = qs.get("mode", ["smart"])[0]
+            if mode not in ("smart", "overall", "recent"):
+                mode = "smart"
+            store = engine.ensure_store()
+            analysis = engine.analyze_store(store, mode=mode)
+            pdf_bytes = pdf_report.generate_order_pdf(analysis)
+            safe_date = re.sub(r"[^A-Za-z0-9._-]+", "_", store.get("stock_as_of") or "latest")
+            auth.log_event(user["username"], "EXPORT_PDF", f"Downloaded Purchase Order & Refill PDF ({mode})")
+            return self._send_bytes(
+                pdf_bytes,
+                "application/pdf",
+                filename=f"Mehta_Impex_Order_Report_{safe_fn_part(safe_date)}.pdf",
+            )
 
         if path == "/api/export/excel":
             user = self._require_perm("can_export")
@@ -281,15 +322,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
                 bk = auth.create_backup(f"before_outward_{period_label}", actor=user["username"])
                 res = engine.add_monthly_outward(store, period_label, days_int, entries, replace_existing=replace_existing)
+                up_rec = _archive_upload_payload(
+                    "outward", period_label, body.get("uploaded_file"), entries,
+                    res["matched"], res["added_new"], user["username"],
+                    bk["filename"] if bk else None,
+                )
                 auth.log_event(
                     user["username"],
                     "UPLOAD_OUTWARD",
                     f"Saved outward for {period_label} (matched {res['matched']}, new {res['added_new']})",
                     backup_file=bk["filename"] if bk else None,
+                    upload_id=up_rec["id"] if up_rec else None,
+                    upload_filename=up_rec["original_filename"] if up_rec else None,
                 )
-                files = ["stock_store.json", "audit_log.json"] + ([f"backups/{bk['filename']}"] if bk else [])
+                files = ["stock_store.json", "audit_log.json", "uploads_index.json"]
+                if bk:
+                    files.append(f"backups/{bk['filename']}")
+                if up_rec:
+                    files.append(f"uploads/{up_rec['stored_filename']}")
                 synced, sync_msg = auth.sync_to_cloud(files, f"Upload outward {period_label} by {user['username']}")
-                return self._send_json({"ok": True, "cloud_synced": synced, "cloud_msg": sync_msg, **res})
+                return self._send_json({"ok": True, "cloud_synced": synced, "cloud_msg": sync_msg, "upload_record": up_rec, **res})
 
             if path == "/api/stock/update":
                 user = self._require_perm("can_upload")
@@ -303,15 +355,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
                 bk = auth.create_backup(f"before_stock_{stock_as_of or 'update'}", actor=user["username"])
                 res = engine.update_current_stock(store, stock_as_of, entries, zero_missing=zero_missing)
+                up_rec = _archive_upload_payload(
+                    "stock", res["stock_as_of"] or "Latest", body.get("uploaded_file"), entries,
+                    res["matched"], res["added_new"], user["username"],
+                    bk["filename"] if bk else None,
+                )
                 auth.log_event(
                     user["username"],
                     "UPLOAD_STOCK",
                     f"Updated current stock as of {res['stock_as_of']} (matched {res['matched']}, new {res['added_new']})",
                     backup_file=bk["filename"] if bk else None,
+                    upload_id=up_rec["id"] if up_rec else None,
+                    upload_filename=up_rec["original_filename"] if up_rec else None,
                 )
-                files = ["stock_store.json", "audit_log.json"] + ([f"backups/{bk['filename']}"] if bk else [])
+                files = ["stock_store.json", "audit_log.json", "uploads_index.json"]
+                if bk:
+                    files.append(f"backups/{bk['filename']}")
+                if up_rec:
+                    files.append(f"uploads/{up_rec['stored_filename']}")
                 synced, sync_msg = auth.sync_to_cloud(files, f"Update stock {res['stock_as_of']} by {user['username']}")
-                return self._send_json({"ok": True, "cloud_synced": synced, "cloud_msg": sync_msg, **res})
+                return self._send_json({"ok": True, "cloud_synced": synced, "cloud_msg": sync_msg, "upload_record": up_rec, **res})
 
             if path == "/api/item/update":
                 user = self._require_perm("can_edit_items")
@@ -533,6 +596,57 @@ def safe_fn_part(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", s or "latest").strip("_") or "latest"
 
 
+def _archive_upload_payload(
+    upload_type: str,
+    label: str,
+    uploaded_file: dict | None,
+    entries: list[dict],
+    matched: int,
+    added_new: int,
+    actor: str,
+    backup_file: str | None,
+) -> dict | None:
+    """Save original uploaded Excel/CSV bytes (or generate a CSV record for pasted entries)."""
+    import base64
+    import csv
+    import io
+
+    raw_bytes = None
+    orig_name = None
+    if isinstance(uploaded_file, dict) and uploaded_file.get("content_base64"):
+        orig_name = os.path.basename(str(uploaded_file.get("filename") or f"{upload_type}_{label}.xlsx"))
+        b64 = str(uploaded_file["content_base64"])
+        if "," in b64:
+            b64 = b64.split(",", 1)[1]
+        try:
+            decoded = base64.b64decode(b64, validate=True)
+            if len(decoded) <= MAX_UPLOAD_BYTES:
+                raw_bytes = decoded
+        except Exception:
+            raw_bytes = None
+
+    if raw_bytes is None:
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["SR", "Particulars", "Qty"])
+        for e in entries:
+            w.writerow([e.get("sr", ""), e.get("name", ""), e.get("qty", 0)])
+        raw_bytes = buf.getvalue().encode("utf-8")
+        orig_name = f"pasted_{upload_type}_{safe_fn_part(label)}.csv"
+
+    return auth.save_uploaded_file(
+        upload_type=upload_type,
+        label=label,
+        original_filename=orig_name,
+        content_bytes=raw_bytes,
+        row_count=len(entries),
+        matched_count=matched,
+        added_new=added_new,
+        actor=actor,
+        backup_file=backup_file,
+    )
+
+
 def run():
     if auth.cloud_sync.is_enabled():
         ok_pull, msg_pull = auth.cloud_sync.pull_on_startup(str(auth.DATA_DIR))
@@ -544,6 +658,26 @@ def run():
         auth.log_event("system", "SYSTEM_INIT", "Initialized Mehta Impex baseline snapshot")
         if bk:
             auth.sync_to_cloud(["stock_store.json", "users.json", "audit_log.json", f"backups/{bk['filename']}"], "Initial baseline sync")
+    if not auth.list_uploads() and engine.DEFAULT_UPLOADED_XLS.exists():
+        raw_xls = engine.DEFAULT_UPLOADED_XLS.read_bytes()
+        rec = auth.save_uploaded_file(
+            upload_type="baseline",
+            label="21-NOV",
+            original_filename="Mehta_Impex_Baseline_21_NOV.xls",
+            content_bytes=raw_xls,
+            row_count=len(engine.ensure_store().get("items", [])),
+            matched_count=len(engine.ensure_store().get("items", [])),
+            added_new=0,
+            actor="system",
+            backup_file=None,
+        )
+        auth.log_event(
+            "system",
+            "BASELINE_IMPORT",
+            "Archived initial 21-NOV Excel workbook",
+            upload_id=rec["id"],
+            upload_filename=rec["original_filename"],
+        )
 
     host = os.environ.get("HOST") or ("0.0.0.0" if (os.environ.get("RENDER") or os.environ.get("PORT")) else "127.0.0.1")
     server = ThreadingHTTPServer((host, PORT), DashboardHandler)

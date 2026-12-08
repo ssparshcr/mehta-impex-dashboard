@@ -104,7 +104,11 @@ class CloudDataSync:
                         if len(parts) < 2 or not parts[1]:
                             continue
                         rel_path = parts[1].lstrip("/")
-                        if rel_path not in ("stock_store.json", "users.json", "audit_log.json") and not rel_path.startswith("backups/"):
+                        if (
+                            rel_path not in ("stock_store.json", "users.json", "audit_log.json", "uploads_index.json")
+                            and not rel_path.startswith("backups/")
+                            and not rel_path.startswith("uploads/")
+                        ):
                             continue
                         dest_path = os.path.realpath(os.path.join(real_data_dir, rel_path))
                         if os.path.commonpath([real_data_dir, dest_path]) != real_data_dir:

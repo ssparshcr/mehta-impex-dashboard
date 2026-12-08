@@ -57,6 +57,7 @@
         <button class="btn btn-secondary" id="btnUpdateStock">Update Current Stock</button>
         <button class="btn btn-outline" id="btnAddItem">+ New Item / Size</button>
         <button class="btn btn-success" id="btnExportExcel">Export Excel</button>
+        <button class="btn btn-primary" id="btnExportPdf" title="Download 1-2 page Purchase Order & Priority Refill PDF">Order PDF</button>
         <button class="btn btn-admin" id="btnAdminPortal" hidden>Admin Portal</button>
         <span class="user-badge" id="userBadge"></span>
         <button class="btn btn-outline btn-sm" id="btnLogout">Logout</button>
@@ -105,6 +106,7 @@
           <button class="view-tab" data-view="refill">Need Refill</button>
           <button class="view-tab" data-view="stagnant">Dead &amp; Stagnant</button>
           <button class="view-tab" data-view="fastest">Fastest Moving</button>
+          <button class="view-tab" data-view="uploads">Uploaded Files <span id="badgeUploads" class="badge-pill">0</span></button>
         </div>
 
         <div class="toolbar-toggles">
@@ -352,6 +354,7 @@
                   <th>User</th>
                   <th>Action</th>
                   <th>Details</th>
+                  <th>Uploaded File</th>
                   <th>Safety Backup</th>
                 </tr>
               </thead>

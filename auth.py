@@ -24,6 +24,8 @@ DATA_DIR = Path(os.environ.get("DATA_DIR") or (BASE_DIR / "data")).resolve()
 USERS_PATH = DATA_DIR / "users.json"
 AUDIT_PATH = DATA_DIR / "audit_log.json"
 BACKUPS_DIR = DATA_DIR / "backups"
+UPLOADS_DIR = DATA_DIR / "uploads"
+UPLOADS_INDEX_PATH = DATA_DIR / "uploads_index.json"
 SECRET_PATH = DATA_DIR / ".session_secret"
 STORE_PATH = DATA_DIR / "stock_store.json"
 
@@ -347,7 +349,15 @@ def restore_backup(filename: str, actor: str = "admin") -> dict:
         return {"restored": filename, "safety_backup": safety}
 
 
-def log_event(actor: str, action: str, details: str, backup_file: str | None = None, extra: dict | None = None) -> None:
+def log_event(
+    actor: str,
+    action: str,
+    details: str,
+    backup_file: str | None = None,
+    upload_id: str | None = None,
+    upload_filename: str | None = None,
+    extra: dict | None = None,
+) -> None:
     with DATA_LOCK:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         logs = []
@@ -364,12 +374,94 @@ def log_event(actor: str, action: str, details: str, backup_file: str | None = N
             "action": action,
             "details": details,
             "backup_file": backup_file,
+            "upload_id": upload_id,
+            "upload_filename": upload_filename,
         }
         if extra:
             entry["extra"] = extra
         logs.insert(0, entry)
         logs = logs[:500]
         atomic_write_json(AUDIT_PATH, logs)
+
+
+def save_uploaded_file(
+    upload_type: str,
+    label: str,
+    original_filename: str,
+    content_bytes: bytes,
+    row_count: int,
+    matched_count: int,
+    added_new: int,
+    actor: str,
+    backup_file: str | None = None,
+) -> dict:
+    """Persist uploaded Excel/CSV file into data/uploads/ and record metadata in uploads_index.json."""
+    with DATA_LOCK:
+        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        now = datetime.datetime.now()
+        ts_slug = now.strftime("%Y%m%d_%H%M%S")
+        uid = secrets.token_hex(5)
+        base_orig = os.path.basename(original_filename or "pasted_data.csv")
+        safe_orig = re.sub(r"[^A-Za-z0-9._-]+", "_", base_orig).strip("_") or "upload.csv"
+        safe_type = re.sub(r"[^a-z0-9_]+", "", upload_type.lower()) or "upload"
+        stored_name = f"{ts_slug}_{uid}_{safe_type}_{safe_orig}"
+        dest = UPLOADS_DIR / stored_name
+        tmp = dest.with_suffix(dest.suffix + f".tmp.{os.getpid()}")
+        with open(tmp, "wb") as f:
+            f.write(content_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, dest)
+
+        records = list_uploads(limit=500)
+        rec = {
+            "id": uid,
+            "timestamp": now.isoformat(timespec="seconds"),
+            "upload_type": upload_type,
+            "label": label,
+            "original_filename": base_orig,
+            "stored_filename": stored_name,
+            "size_bytes": len(content_bytes),
+            "row_count": int(row_count),
+            "matched_count": int(matched_count),
+            "added_new": int(added_new),
+            "uploaded_by": actor,
+            "backup_file": backup_file,
+        }
+        records.insert(0, rec)
+        records = records[:300]
+        atomic_write_json(UPLOADS_INDEX_PATH, records)
+        return rec
+
+
+def list_uploads(limit: int = 200) -> list[dict]:
+    with DATA_LOCK:
+        if not UPLOADS_INDEX_PATH.exists():
+            return []
+        try:
+            with open(UPLOADS_INDEX_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data[:limit]
+        except Exception:
+            return []
+
+
+def get_upload_file(upload_id: str) -> tuple[dict, Path] | tuple[None, None]:
+    """Safely locate an archived uploaded file by ID."""
+    with DATA_LOCK:
+        records = list_uploads(limit=500)
+        rec = next((r for r in records if r.get("id") == upload_id), None)
+        if not rec:
+            return None, None
+        base_dir = UPLOADS_DIR.resolve()
+        target = (UPLOADS_DIR / rec["stored_filename"]).resolve()
+        try:
+            target.relative_to(base_dir)
+        except ValueError:
+            return None, None
+        if not target.is_file():
+            return None, None
+        return rec, target
 
 
 def get_logs(limit: int = 200) -> list[dict]:

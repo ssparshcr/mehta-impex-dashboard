@@ -7,7 +7,10 @@
   let PINNED_SR = null;
   let EDITING_SR = null;
   let PARSED_OUTWARD_ROWS = [];
+  let PARSED_OUTWARD_FILE = null;
   let PARSED_STOCK_ROWS = [];
+  let PARSED_STOCK_FILE = null;
+  let UPLOADS_LIST = [];
 
   const USER_CATEGORIES = ["Clear", "Mirror", "Figured", "Reflective", "Tinted", "Deco"];
 
@@ -37,6 +40,7 @@
     $("btnUpdateStock").hidden = !canUpload;
     $("btnAddItem").hidden = !canEdit;
     $("btnExportExcel").hidden = !canExport;
+    $("btnExportPdf").hidden = !canExport;
     $("btnAdminPortal").hidden = !isAdmin;
     $("btnDeleteItem").hidden = !canDelete;
 
@@ -135,6 +139,7 @@
     if (!DATA) return;
     const k = DATA.kpis;
     $("metaSubtitle").textContent = `Stock as of ${DATA.stock_as_of || "Latest"} • ${DATA.periods.length} Periods (${DATA.total_equiv_months} months) • ${k.total_skus} SKUs • ${k.multi_size_family_count || 0} Multi-Size Families`;
+    $("badgeUploads").textContent = DATA.uploads_count ?? UPLOADS_LIST.length ?? 0;
 
     const needRefillCount = k.critical_count + k.reorder_count + k.out_of_stock_count;
     const deadStagCount = k.dead_count + k.stagnant_count;
@@ -272,13 +277,66 @@
 
   function renderCurrentView() {
     const isFam = ACTIVE_VIEW === "families";
+    const isUploads = ACTIVE_VIEW === "uploads";
     $("lblMultiSizeOnly").hidden = !isFam;
-    $("lblShowMonths").hidden = isFam;
+    $("lblShowMonths").hidden = isFam || isUploads;
     if (isFam) {
       renderFamiliesTable();
+    } else if (isUploads) {
+      renderUploadsTable();
     } else {
       renderMainTable();
     }
+  }
+
+  async function renderUploadsTable() {
+    $("mainHead").innerHTML = `<tr>
+      <th>Date &amp; Time</th>
+      <th>Type</th>
+      <th>Period / Stock Date</th>
+      <th>Uploaded By</th>
+      <th>File Name</th>
+      <th class="num">Size</th>
+      <th class="num">Rows</th>
+      <th class="num">Matched</th>
+      <th class="num">New SKUs</th>
+      <th>Download</th>
+    </tr>`;
+    $("mainBody").innerHTML = `<tr><td colspan="10" style="text-align:center;padding:20px;color:var(--muted)">Loading uploaded files...</td></tr>`;
+    const res = await fetch("/api/uploads");
+    if (!res.ok) {
+      $("mainBody").innerHTML = `<tr><td colspan="10" style="text-align:center;padding:20px;color:var(--danger)">Failed to load upload history.</td></tr>`;
+      return;
+    }
+    const json = await res.json();
+    UPLOADS_LIST = json.uploads || [];
+    $("badgeUploads").textContent = UPLOADS_LIST.length;
+
+    const q = $("globalSearch").value.trim().toLowerCase();
+    const rows = UPLOADS_LIST.filter((u) => {
+      if (!q) return true;
+      const hay = `${u.original_filename} ${u.label} ${u.upload_type} ${u.uploaded_by} ${u.timestamp}`.toLowerCase();
+      return q.split(/\s+/).every((tok) => hay.includes(tok));
+    });
+
+    $("mainBody").innerHTML = rows.length ? rows.map((u) => {
+      const typeLbl = u.upload_type === "outward" ? "Monthly Outward" : u.upload_type === "stock" ? "Current Stock" : "Baseline Workbook";
+      const sizeKb = (Number(u.size_bytes || 0) / 1024).toFixed(1) + " KB";
+      return `
+        <tr>
+          <td style="white-space:nowrap">${esc((u.timestamp || "").replace("T", " "))}</td>
+          <td><span class="badge-pill">${esc(typeLbl)}</span></td>
+          <td><b>${esc(u.label)}</b></td>
+          <td>${esc(u.uploaded_by)}</td>
+          <td><code>${esc(u.original_filename)}</code></td>
+          <td class="num">${sizeKb}</td>
+          <td class="num">${u.row_count}</td>
+          <td class="num">${u.matched_count}</td>
+          <td class="num">${u.added_new}</td>
+          <td><a class="btn btn-outline btn-sm" href="/api/uploads/download?id=${encodeURIComponent(u.id)}" target="_blank">Open / Download</a></td>
+        </tr>
+      `;
+    }).join("") : `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--muted)">No uploaded files recorded yet.</td></tr>`;
   }
 
   function renderFamiliesTable() {
@@ -612,6 +670,7 @@
   $("chkHideX").addEventListener("change", () => { renderCategoryPills(); renderCurrentView(); });
   $("modeSelect").addEventListener("change", (e) => { CURRENT_MODE = e.target.value; fetchDashboard(); });
   $("btnExportExcel").addEventListener("click", () => { window.location.href = `/api/export/excel?mode=${encodeURIComponent(CURRENT_MODE)}`; });
+  $("btnExportPdf").addEventListener("click", () => { window.location.href = `/api/export/pdf?mode=${encodeURIComponent(CURRENT_MODE)}`; });
 
   // Formula Info Modal
   $("btnFormulaAudit").addEventListener("click", () => {
@@ -655,14 +714,15 @@
     return out;
   }
 
-  async function handleFileUpload(file, previewEl, setter) {
+  async function handleFileUpload(file, previewEl, setter, fileSetter) {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async () => {
+      const b64 = reader.result;
       const res = await fetch("/api/parse-upload", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: file.name, content_base64: reader.result })
+        body: JSON.stringify({ filename: file.name, content_base64: b64 })
       });
       const json = await res.json();
       if (json.error) {
@@ -670,6 +730,7 @@
         return;
       }
       setter(json.rows || []);
+      if (fileSetter) fileSetter({ filename: file.name, content_base64: b64 });
       previewEl.innerHTML = `Parsed <b>${json.count}</b> rows from <b>${esc(file.name)}</b>.`;
     };
     reader.readAsDataURL(file);
@@ -679,9 +740,11 @@
     const r = json.report || {};
     const k = r.kpis || {};
     const news = json.new_items_detail || [];
+    const syncBadge = json.cloud_synced ? `<span class="pos">• Saved &amp; Synced to Cloud</span>` : `<span class="item-sub">• Saved Locally</span>`;
+    const upLink = json.upload_record ? ` • <a href="/api/uploads/download?id=${encodeURIComponent(json.upload_record.id)}" target="_blank">Download Saved File</a>` : "";
     boxEl.hidden = false;
     boxEl.innerHTML = `
-      <div><b>${esc(title)}</b> — Matched: <b>${json.matched}</b> • Auto-Added New Items/Sizes: <b>${json.added_new}</b></div>
+      <div><b>${esc(title)}</b> ${syncBadge}${upLink} — Matched: <b>${json.matched}</b> • Auto-Added New Items/Sizes: <b>${json.added_new}</b></div>
       ${news.length ? `<div style="margin-top:6px"><b>Newly Added:</b> ${news.map((n) => `${esc(n.name)} [${esc(n.category)}, ${n.kind === "new_size" ? "New Size" : "New Item"}]`).join("; ")}</div>` : ""}
       <div style="margin-top:6px">
         Updated Totals: Stock <b>${fmt(k.total_current_stock)}</b> • Need Refill: <b>${(k.critical_count || 0) + (k.reorder_count || 0) + (k.out_of_stock_count || 0)}</b> items (<b>${fmt(k.total_refill_units_1_5m)}</b> sheets) • Dead/Stagnant: <b>${(k.dead_count || 0) + (k.stagnant_count || 0)}</b>
@@ -691,6 +754,7 @@
 
   $("btnAddOutward").addEventListener("click", () => {
     PARSED_OUTWARD_ROWS = [];
+    PARSED_OUTWARD_FILE = null;
     $("outwardPreview").textContent = "";
     $("outwardPaste").value = "";
     $("outwardReportBox").hidden = true;
@@ -699,6 +763,7 @@
 
   $("btnUpdateStock").addEventListener("click", () => {
     PARSED_STOCK_ROWS = [];
+    PARSED_STOCK_FILE = null;
     $("stockPreview").textContent = "";
     $("stockPaste").value = "";
     $("stockReportBox").hidden = true;
@@ -715,12 +780,12 @@
 
   $("outwardFileInput").addEventListener("change", (e) => {
     const f = e.target.files[0];
-    handleFileUpload(f, $("outwardPreview"), (r) => { PARSED_OUTWARD_ROWS = r; });
+    handleFileUpload(f, $("outwardPreview"), (r) => { PARSED_OUTWARD_ROWS = r; }, (fo) => { PARSED_OUTWARD_FILE = fo; });
     e.target.value = "";
   });
   $("stockFileInput").addEventListener("change", (e) => {
     const f = e.target.files[0];
-    handleFileUpload(f, $("stockPreview"), (r) => { PARSED_STOCK_ROWS = r; });
+    handleFileUpload(f, $("stockPreview"), (r) => { PARSED_STOCK_ROWS = r; }, (fo) => { PARSED_STOCK_FILE = fo; });
     e.target.value = "";
   });
 
@@ -737,6 +802,7 @@
         period_label: label,
         days: $("outwardDays").value || null,
         entries,
+        uploaded_file: PARSED_OUTWARD_ROWS.length ? PARSED_OUTWARD_FILE : null,
         replace_existing: $("outwardReplace").checked
       })
     });
@@ -758,6 +824,7 @@
       body: JSON.stringify({
         stock_as_of: asOf,
         entries,
+        uploaded_file: PARSED_STOCK_ROWS.length ? PARSED_STOCK_FILE : null,
         zero_missing: $("stockZeroMissing").checked
       })
     });
@@ -800,16 +867,17 @@
 
   function renderAdminPortal() {
     if (!ADMIN_DATA) return;
-    // Activity Log
+    // Activity Log (with downloadable uploaded file link)
     $("adminLogsTable").querySelector("tbody").innerHTML = (ADMIN_DATA.logs || []).map((l) => `
       <tr>
         <td style="white-space:nowrap">${esc(l.timestamp.replace("T", " "))}</td>
         <td><b>${esc(l.actor)}</b></td>
         <td><span class="badge-pill">${esc(l.action)}</span></td>
         <td>${esc(l.details)}</td>
+        <td>${l.upload_id ? `<a class="btn btn-outline btn-sm" href="/api/uploads/download?id=${encodeURIComponent(l.upload_id)}" target="_blank">${esc(l.upload_filename || "Open File")}</a>` : "-"}</td>
         <td class="item-sub">${esc(l.backup_file || "-")}</td>
       </tr>
-    `).join("") || `<tr><td colspan="5" style="text-align:center;padding:16px">No activity logged yet.</td></tr>`;
+    `).join("") || `<tr><td colspan="6" style="text-align:center;padding:16px">No activity logged yet.</td></tr>`;
 
     // Backups & Cloud Sync Status
     const cs = ADMIN_DATA.cloud_sync || {};

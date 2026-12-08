@@ -728,20 +728,93 @@ def _parse_tally_number(val) -> float | None:
     return None
 
 
+def _extract_html_table_rows(text: str) -> list[list[str]]:
+    """Extract table rows from Tally HTML-exported .xls files using stdlib html.parser."""
+    from html.parser import HTMLParser
+
+    class _TblParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.rows = []
+            self._cur_row = None
+            self._cur_cell = None
+
+        def handle_starttag(self, tag, attrs):
+            t = tag.lower()
+            if t == "tr":
+                self._cur_row = []
+            elif t in ("td", "th") and self._cur_row is not None:
+                self._cur_cell = []
+
+        def handle_data(self, data):
+            if self._cur_cell is not None:
+                self._cur_cell.append(data)
+
+        def handle_endtag(self, tag):
+            t = tag.lower()
+            if t in ("td", "th") and self._cur_cell is not None and self._cur_row is not None:
+                self._cur_row.append("".join(self._cur_cell).strip())
+                self._cur_cell = None
+            elif t == "tr" and self._cur_row is not None:
+                if any(c for c in self._cur_row):
+                    self.rows.append(self._cur_row)
+                self._cur_row = None
+
+    p = _TblParser()
+    p.feed(text)
+    return p.rows
+
+
+def _extract_xml_ss_rows(text: str) -> list[list[str]]:
+    """Extract rows from Tally SpreadsheetML (.xml / XML-.xls) exports."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(text)
+    rows = []
+    for elem in root.iter():
+        if elem.tag.lower().endswith("}row") or elem.tag.lower() == "row":
+            r = []
+            for cell in elem:
+                if cell.tag.lower().endswith("}cell") or cell.tag.lower() == "cell":
+                    txt = "".join(cell.itertext()).strip()
+                    r.append(txt)
+            if any(r):
+                rows.append(r)
+    return rows
+
+
 def parse_tabular_upload(filename: str, content_bytes: bytes) -> list[dict]:
-    """Parse an uploaded Tally/Excel (.xlsx/.xls-zip) or .csv/.tsv file into rows of {sr, name, qty}."""
+    """Parse an uploaded Tally/Excel (.xlsx/.xls-zip/BIFF .xls/HTML .xls/XML .xls) or .csv/.tsv file into rows of {sr, name, qty}."""
     lower = (filename or "").lower()
     rows_out = []
 
     if lower.endswith(".csv") or lower.endswith(".tsv"):
         text = content_bytes.decode("utf-8-sig", errors="replace")
         dialect = csv.Sniffer().sniff(text[:2048], delimiters=",\t;") if text.strip() else csv.excel
-        reader = list(csv.reader(io.StringIO(text), dialect))
-        raw_rows = reader
+        raw_rows = list(csv.reader(io.StringIO(text), dialect))
     else:
-        wb = openpyxl.load_workbook(io.BytesIO(content_bytes), data_only=True)
-        ws = wb[wb.sheetnames[0]]
-        raw_rows = [[ws.cell(r, c).value for c in range(1, ws.max_column + 1)] for r in range(1, ws.max_row + 1)]
+        raw_rows = None
+        # 1. Try OpenXML (.xlsx or zip-based .xls)
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(content_bytes), data_only=True)
+            ws = wb[wb.sheetnames[0]]
+            raw_rows = [[ws.cell(r, c).value for c in range(1, ws.max_column + 1)] for r in range(1, ws.max_row + 1)]
+        except Exception:
+            pass
+
+        # 2. Try HTML / SpreadsheetML XML (common Tally .xls export formats)
+        if raw_rows is None:
+            head_txt = content_bytes[:4096].decode("utf-8-sig", errors="ignore").lower()
+            if "<table" in head_txt or "<html" in head_txt:
+                raw_rows = _extract_html_table_rows(content_bytes.decode("utf-8-sig", errors="replace"))
+            elif "<?xml" in head_txt or "<workbook" in head_txt:
+                raw_rows = _extract_xml_ss_rows(content_bytes.decode("utf-8-sig", errors="replace"))
+
+        # 3. Try legacy binary BIFF .xls via xlrd
+        if raw_rows is None:
+            import xlrd
+            book = xlrd.open_workbook(file_contents=content_bytes)
+            sheet = book.sheet_by_index(0)
+            raw_rows = [[sheet.cell_value(r, c) for c in range(sheet.ncols)] for r in range(sheet.nrows)]
 
     # Detect header row & columns (scan top 20 rows for Tally/Excel headers)
     name_col = None
@@ -750,17 +823,34 @@ def parse_tabular_upload(filename: str, content_bytes: bytes) -> list[dict]:
     start_idx = 0
 
     for r_idx, row in enumerate(raw_rows[:20]):
+        row_name_col = None
+        row_qty_col = None
+        row_sr_col = None
         for c_idx, cell in enumerate(row):
             s = str(cell or "").strip().lower()
+            if not s or s.startswith("grand total") or s == "total":
+                continue
             if any(k in s for k in ["particular", "item", "product", "description", "material", "stock item"]):
-                name_col = c_idx
-                start_idx = r_idx + 1
+                row_name_col = c_idx
             elif any(k in s for k in ["qty", "outward", "stock", "closing", "quantity", "balance", "units", "total"]):
-                if "alt" not in s or qty_col is None:
-                    qty_col = c_idx
-                start_idx = max(start_idx, r_idx + 1)
+                if "alt" not in s or row_qty_col is None:
+                    row_qty_col = c_idx
             elif s in ("sr", "sr.", "sr no", "s.no", "no", "#"):
-                sr_col = c_idx
+                row_sr_col = c_idx
+        if row_name_col is not None and row_qty_col is not None:
+            name_col = row_name_col
+            qty_col = row_qty_col
+            sr_col = row_sr_col
+            start_idx = r_idx + 1
+            break
+        if row_name_col is not None:
+            name_col = row_name_col
+            start_idx = r_idx + 1
+        if row_qty_col is not None:
+            qty_col = row_qty_col
+            start_idx = max(start_idx, r_idx + 1)
+        if row_sr_col is not None:
+            sr_col = row_sr_col
 
     # Fallback if simple 2-column (Name, Qty) or 3-column (SR, Name, Qty)
     if name_col is None or qty_col is None:
