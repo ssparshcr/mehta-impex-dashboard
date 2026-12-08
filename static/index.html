@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mehta Impex — Stock Analysis Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- LOGIN SCREEN -->
+  <div class="login-screen" id="loginScreen" hidden>
+    <div class="login-card card">
+      <div class="login-brand">
+        <div class="brand-logo" style="width:46px;height:46px;font-size:18px">MI</div>
+        <div>
+          <h2 style="margin:0;font-size:18px">MEHTA IMPEX</h2>
+          <div class="brand-sub">Stock Analysis &amp; Refill Portal</div>
+        </div>
+      </div>
+      <form id="loginForm" class="login-form">
+        <div class="form-field">
+          <label for="loginUsername">Username</label>
+          <input type="text" id="loginUsername" placeholder="Enter username" autocomplete="username" required />
+        </div>
+        <div class="form-field">
+          <label for="loginPassword">Password</label>
+          <input type="password" id="loginPassword" placeholder="Enter password" autocomplete="current-password" required />
+        </div>
+        <div id="loginError" class="login-error" hidden></div>
+        <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;padding:10px">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="app-shell" id="appShell" hidden>
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-logo">MI</div>
+        <div>
+          <div class="brand-title">MEHTA IMPEX <span class="badge-pill">Stock Dashboard</span></div>
+          <div class="brand-sub" id="metaSubtitle">Loading inventory data...</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <select id="modeSelect" class="top-select" title="Formula basis for 1M, 1.5M, and 15D averages">
+          <option value="smart" selected>Formula: Smart Velocity</option>
+          <option value="overall">Formula: Exact Calendar (÷ Exact Months)</option>
+          <option value="recent">Formula: Recent 3 Months</option>
+        </select>
+
+        <button class="btn btn-outline" id="btnThemeToggle" title="Switch Light / Dark mode">
+          🌙 Dark
+        </button>
+        <button class="btn btn-primary" id="btnAddOutward">+ Add Monthly Outward</button>
+        <button class="btn btn-secondary" id="btnUpdateStock">Update Current Stock</button>
+        <button class="btn btn-outline" id="btnAddItem">+ New Item / Size</button>
+        <button class="btn btn-success" id="btnExportExcel">Export Excel</button>
+        <button class="btn btn-admin" id="btnAdminPortal" hidden>Admin Portal</button>
+        <span class="user-badge" id="userBadge"></span>
+        <button class="btn btn-outline btn-sm" id="btnLogout">Logout</button>
+      </div>
+    </header>
+
+    <!-- Prominent Search Bar with Category Filter -->
+    <section class="search-hero card">
+      <div class="search-input-wrap">
+        <span class="search-icon">🔍</span>
+        <select id="searchCatFilter" class="search-cat-select" title="Filter search and table by category">
+          <option value="ALL">All Categories</option>
+          <option value="Clear">Clear</option>
+          <option value="Mirror">Mirror</option>
+          <option value="Figured">Figured</option>
+          <option value="Reflective">Reflective</option>
+          <option value="Tinted">Tinted</option>
+          <option value="Deco">Deco</option>
+        </select>
+        <input
+          type="search"
+          id="globalSearch"
+          class="search-input"
+          placeholder="Search any stock item by name, thickness, size, or brand (e.g. 10MM CLEAR, MORU, 1830X2440, GGL)..."
+          autocomplete="off"
+        />
+        <button class="btn btn-outline btn-sm" id="btnClearSearch" hidden>Clear</button>
+        <div class="search-dropdown" id="searchDropdown" hidden></div>
+      </div>
+
+      <!-- Pinned Single-Item Lookup Card -->
+      <div class="pinned-card" id="pinnedItemCard" hidden></div>
+    </section>
+
+    <!-- Simple Count Cards -->
+    <section class="count-grid" id="countGrid"></section>
+
+    <!-- Category Pills & Simple View Controls -->
+    <section class="controls-card card">
+      <div class="cat-pills-row" id="categoryPills"></div>
+
+      <div class="view-toolbar">
+        <div class="view-tabs" id="viewTabs">
+          <button class="view-tab active" data-view="all">All Items</button>
+          <button class="view-tab" data-view="families">Size Roll-Up (Families)</button>
+          <button class="view-tab" data-view="refill">Need Refill</button>
+          <button class="view-tab" data-view="stagnant">Dead &amp; Stagnant</button>
+          <button class="view-tab" data-view="fastest">Fastest Moving</button>
+        </div>
+
+        <div class="toolbar-toggles">
+          <label class="checkbox-pill" id="lblMultiSizeOnly" hidden>
+            <input type="checkbox" id="chkMultiSizeOnly" checked />
+            Multi-Size Only
+          </label>
+          <label class="checkbox-pill" id="lblShowMonths">
+            <input type="checkbox" id="chkShowMonths" />
+            Show Monthly Outward Columns
+          </label>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="chkHideX" checked />
+            Hide Discontinued (X)
+          </label>
+          <button class="btn btn-outline btn-sm" id="btnFormulaAudit">Formula Info</button>
+        </div>
+      </div>
+
+      <!-- Main Stock Table -->
+      <div class="table-wrap">
+        <table class="data-table" id="mainTable">
+          <thead id="mainHead"></thead>
+          <tbody id="mainBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- MODAL: ADD MONTHLY OUTWARD -->
+  <div class="modal-backdrop" id="modalOutward" hidden>
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Upload / Add Monthly Outward Report</h3>
+        <button class="icon-close" data-close="modalOutward">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="form-field">
+            <label>Month / Period Label</label>
+            <input type="text" id="outwardLabel" placeholder="e.g. 30-Nov-26 or Dec-26" />
+          </div>
+          <div class="form-field">
+            <label>Active Days (leave blank for full month)</label>
+            <input type="number" id="outwardDays" placeholder="e.g. 30 or 21" min="1" max="31" />
+          </div>
+        </div>
+        <div class="upload-zone">
+          <label class="upload-label">
+            <input type="file" id="outwardFileInput" accept=".xlsx,.xls,.csv,.tsv" />
+            <span>Choose Outward Excel (.xlsx) or CSV file — auto-adds any new items or new sizes</span>
+          </label>
+        </div>
+        <div class="form-field">
+          <label>Or Paste Rows (<code>Particulars, Outward Qty</code> or copy-paste from Excel)</label>
+          <textarea id="outwardPaste" rows="6" placeholder="10MM CLEAR GLASS (1830X2440), 28&#10;12MM CLEAR GLASS (1830X2440), 64"></textarea>
+        </div>
+        <div class="parse-preview" id="outwardPreview"></div>
+        <div class="upload-report" id="outwardReportBox" hidden></div>
+      </div>
+      <div class="modal-footer">
+        <label class="checkbox-pill">
+          <input type="checkbox" id="outwardReplace" checked />
+          Replace if month exists
+        </label>
+        <div class="modal-btns">
+          <button class="btn btn-outline" data-close="modalOutward">Close</button>
+          <button class="btn btn-primary" id="btnSubmitOutward">Save &amp; Analyze</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: UPDATE CURRENT STOCK -->
+  <div class="modal-backdrop" id="modalStock" hidden>
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Upload / Update Latest Current Stock</h3>
+        <button class="icon-close" data-close="modalStock">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="form-field">
+            <label>Stock As Of Date</label>
+            <input type="text" id="stockAsOfInput" placeholder="e.g. 08-DEC-26" />
+          </div>
+          <div class="form-field" style="justify-content:flex-end">
+            <label class="checkbox-pill">
+              <input type="checkbox" id="stockZeroMissing" />
+              Set unlisted items to 0 stock
+            </label>
+          </div>
+        </div>
+        <div class="upload-zone">
+          <label class="upload-label">
+            <input type="file" id="stockFileInput" accept=".xlsx,.xls,.csv,.tsv" />
+            <span>Choose Closing Stock Excel (.xlsx) or CSV — auto-adds any new items or new sizes</span>
+          </label>
+        </div>
+        <div class="form-field">
+          <label>Or Paste Rows (<code>Particulars, Closing Stock</code> or copy-paste from Excel)</label>
+          <textarea id="stockPaste" rows="6" placeholder="10MM CLEAR GLASS (1830X2440), 152&#10;5MM CLEAR MORU (2100X2440), 40"></textarea>
+        </div>
+        <div class="parse-preview" id="stockPreview"></div>
+        <div class="upload-report" id="stockReportBox" hidden></div>
+      </div>
+      <div class="modal-footer">
+        <div class="modal-btns">
+          <button class="btn btn-outline" data-close="modalStock">Close</button>
+          <button class="btn btn-primary" id="btnSubmitStock">Save &amp; Recalculate</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD SINGLE NEW ITEM / NEW SIZE -->
+  <div class="modal-backdrop" id="modalNewItem" hidden>
+    <div class="modal" style="max-width:520px">
+      <div class="modal-header">
+        <h3>Add New Stock Item or New Size</h3>
+        <button class="icon-close" data-close="modalNewItem">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-field">
+          <label>Particulars (Include Thickness, Type &amp; Size)</label>
+          <input type="text" id="newItemName" placeholder="e.g. 8MM CLEAR GLASS (1220X2440)" />
+        </div>
+        <div class="form-grid">
+          <div class="form-field">
+            <label>Category (auto-detected if left Auto)</label>
+            <select id="newItemCat" class="select-full">
+              <option value="">Auto-detect from name</option>
+              <option value="Clear">Clear</option>
+              <option value="Mirror">Mirror</option>
+              <option value="Figured">Figured</option>
+              <option value="Reflective">Reflective</option>
+              <option value="Tinted">Tinted</option>
+              <option value="Deco">Deco</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>Opening / Current Stock</label>
+            <input type="number" id="newItemStock" value="0" min="0" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="modal-btns">
+          <button class="btn btn-outline" data-close="modalNewItem">Cancel</button>
+          <button class="btn btn-primary" id="btnSubmitNewItem">Add Item</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT EVERYTHING FOR AN ITEM -->
+  <div class="modal-backdrop" id="modalEditItem" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3 id="editModalTitle">Edit Item</h3>
+        <button class="icon-close" data-close="modalEditItem">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-field">
+          <label>Particulars (Item Name)</label>
+          <input type="text" id="editName" />
+        </div>
+        <div class="form-grid" style="grid-template-columns:repeat(4,1fr)">
+          <div class="form-field">
+            <label>Category</label>
+            <select id="editCategory" class="select-full">
+              <option value="Clear">Clear</option>
+              <option value="Mirror">Mirror</option>
+              <option value="Figured">Figured</option>
+              <option value="Reflective">Reflective</option>
+              <option value="Tinted">Tinted</option>
+              <option value="Deco">Deco</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>Thickness</label>
+            <input type="text" id="editThickness" placeholder="e.g. 5MM" />
+          </div>
+          <div class="form-field">
+            <label>Size</label>
+            <input type="text" id="editSize" placeholder="e.g. 1830X2440" />
+          </div>
+          <div class="form-field">
+            <label>Current Stock</label>
+            <input type="number" id="editStock" step="any" />
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="form-field">
+            <label>Family Group Name (for Multi-Size Roll-Up)</label>
+            <input type="text" id="editFamily" />
+          </div>
+          <div class="form-field">
+            <label>Notes / Supplier / Remarks</label>
+            <input type="text" id="editNotes" placeholder="Optional notes..." />
+          </div>
+        </div>
+        <div>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="editDiscontinued" />
+            Mark as Discontinued (X)
+          </label>
+        </div>
+        <div class="form-field">
+          <label>Monthly Outward Quantities (Edit any month)</label>
+          <div class="edit-months-grid" id="editMonthsGrid"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" id="btnDeleteItem" style="color:var(--danger);border-color:var(--danger)">Delete Item</button>
+        <div class="modal-btns">
+          <button class="btn btn-outline" data-close="modalEditItem">Cancel</button>
+          <button class="btn btn-primary" id="btnSaveEditItem">Save All Changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADMIN PORTAL -->
+  <div class="modal-backdrop" id="modalAdminPortal" hidden>
+    <div class="modal modal-lg" style="max-width:980px">
+      <div class="modal-header">
+        <h3>Admin Portal — Activity Log, Backups &amp; User Permissions</h3>
+        <button class="icon-close" data-close="modalAdminPortal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="view-tabs" id="adminTabs">
+          <button class="view-tab active" data-admintab="logs">Activity Log</button>
+          <button class="view-tab" data-admintab="backups">History &amp; Backups</button>
+          <button class="view-tab" data-admintab="users">Users &amp; Permissions</button>
+        </div>
+
+        <!-- Admin Tab: Activity Log -->
+        <div id="adminTab-logs">
+          <div class="table-wrap" style="max-height:420px">
+            <table class="data-table" id="adminLogsTable">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>User</th>
+                  <th>Action</th>
+                  <th>Details</th>
+                  <th>Safety Backup</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Admin Tab: History & Backups -->
+        <div id="adminTab-backups" hidden>
+          <div id="cloudSyncBanner" class="audit-box" style="margin-bottom:8px"></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <span class="item-sub">Timestamped snapshots are created automatically before every upload or edit. Restore any point in time below.</span>
+            <button class="btn btn-primary btn-sm" id="btnCreateBackup">+ Create Manual Backup Now</button>
+          </div>
+          <div class="table-wrap" style="max-height:400px">
+            <table class="data-table" id="adminBackupsTable">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Snapshot File</th>
+                  <th>Stock As Of</th>
+                  <th class="num">SKUs</th>
+                  <th class="num">Periods</th>
+                  <th class="num">Total Stock</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Admin Tab: Users & Permissions -->
+        <div id="adminTab-users" hidden>
+          <div class="audit-box" style="margin-bottom:10px">
+            <div style="font-weight:700;margin-bottom:8px" id="userFormTitle">Add / Update User</div>
+            <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr">
+              <div class="form-field">
+                <label>Username</label>
+                <input type="text" id="usrUsername" placeholder="e.g. staff1" />
+              </div>
+              <div class="form-field">
+                <label>Display Name</label>
+                <input type="text" id="usrDisplay" placeholder="e.g. Store Operator" />
+              </div>
+              <div class="form-field">
+                <label>Password (leave blank to keep existing)</label>
+                <input type="password" id="usrPassword" placeholder="Enter password" />
+              </div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
+              <label class="checkbox-pill"><input type="checkbox" id="permView" checked disabled /> View Dashboard</label>
+              <label class="checkbox-pill"><input type="checkbox" id="permUpload" checked /> Upload Outward &amp; Stock</label>
+              <label class="checkbox-pill"><input type="checkbox" id="permExport" checked /> Export Excel</label>
+              <label class="checkbox-pill"><input type="checkbox" id="permEdit" /> Edit Items &amp; Categories</label>
+              <label class="checkbox-pill"><input type="checkbox" id="permDelete" /> Delete Items</label>
+              <label class="checkbox-pill"><input type="checkbox" id="permAdmin" /> Admin Portal</label>
+              <label class="checkbox-pill"><input type="checkbox" id="usrActive" checked /> Active</label>
+              <button class="btn btn-primary btn-sm" id="btnSaveUser" style="margin-left:auto">Save User</button>
+            </div>
+          </div>
+          <div class="table-wrap" style="max-height:280px">
+            <table class="data-table" id="adminUsersTable">
+              <thead>
+                <tr>
+                  <th>Username</th>
+                  <th>Role</th>
+                  <th>Permissions</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="modalAdminPortal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: FORMULA AUDIT -->
+  <div class="modal-backdrop" id="modalAudit" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>How Averages &amp; Refill Formulas Work</h3>
+        <button class="icon-close" data-close="modalAudit">&times;</button>
+      </div>
+      <div class="modal-body" id="auditContent"></div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close="modalAudit">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>
