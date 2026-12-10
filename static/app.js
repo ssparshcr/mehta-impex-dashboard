@@ -714,7 +714,7 @@
     return out;
   }
 
-  async function handleFileUpload(file, previewEl, setter, fileSetter) {
+  async function handleFileUpload(file, previewEl, setter, fileSetter, targetType) {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async () => {
@@ -722,7 +722,7 @@
       const res = await fetch("/api/parse-upload", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: file.name, content_base64: b64 })
+        body: JSON.stringify({ filename: file.name, content_base64: b64, target_type: targetType || "auto" })
       });
       const json = await res.json();
       if (json.error) {
@@ -731,7 +731,8 @@
       }
       setter(json.rows || []);
       if (fileSetter) fileSetter({ filename: file.name, content_base64: b64 });
-      previewEl.innerHTML = `Parsed <b>${json.count}</b> rows from <b>${esc(file.name)}</b>.`;
+      const colInfo = json.detected_column ? ` • Column: <b>${esc(json.detected_column)}</b>` : "";
+      previewEl.innerHTML = `Parsed <b>${json.count}</b> rows from <b>${esc(file.name)}</b>${colInfo}.`;
     };
     reader.readAsDataURL(file);
   }
@@ -780,12 +781,12 @@
 
   $("outwardFileInput").addEventListener("change", (e) => {
     const f = e.target.files[0];
-    handleFileUpload(f, $("outwardPreview"), (r) => { PARSED_OUTWARD_ROWS = r; }, (fo) => { PARSED_OUTWARD_FILE = fo; });
+    handleFileUpload(f, $("outwardPreview"), (r) => { PARSED_OUTWARD_ROWS = r; }, (fo) => { PARSED_OUTWARD_FILE = fo; }, "outward");
     e.target.value = "";
   });
   $("stockFileInput").addEventListener("change", (e) => {
     const f = e.target.files[0];
-    handleFileUpload(f, $("stockPreview"), (r) => { PARSED_STOCK_ROWS = r; }, (fo) => { PARSED_STOCK_FILE = fo; });
+    handleFileUpload(f, $("stockPreview"), (r) => { PARSED_STOCK_ROWS = r; }, (fo) => { PARSED_STOCK_FILE = fo; }, "stock");
     e.target.value = "";
   });
 

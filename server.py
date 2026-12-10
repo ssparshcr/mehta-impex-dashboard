@@ -293,8 +293,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raw_bytes = base64.b64decode(b64, validate=True)
                 if len(raw_bytes) > MAX_UPLOAD_BYTES:
                     return self._send_json({"error": "File exceeds 12 MB limit"}, status=413)
-                rows = engine.parse_tabular_upload(filename, raw_bytes)
-                return self._send_json({"rows": rows, "count": len(rows)})
+                target_type = str(body.get("target_type", "auto")).lower()
+                if target_type not in ("outward", "stock", "auto"):
+                    target_type = "auto"
+                rows, detected_col = engine.parse_tabular_upload(filename, raw_bytes, target_type=target_type, return_meta=True)
+                return self._send_json({"rows": rows, "count": len(rows), "detected_column": detected_col})
             except Exception as exc:
                 return self._send_json({"error": f"Failed to parse file: {exc}"}, status=400)
 
