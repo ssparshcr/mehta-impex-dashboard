@@ -782,49 +782,78 @@ def _extract_xml_ss_rows(text: str) -> list[list[str]]:
     return rows
 
 
-def parse_tabular_upload(filename: str, content_bytes: bytes, target_type: str = "auto", return_meta: bool = False):
-    """
-    Parse an uploaded Tally/Excel (.xlsx/.xls-zip/BIFF .xls/HTML .xls/XML .xls) or .csv/.tsv file
-    into rows of {sr, name, qty}. Supports both simple 2/3-col sheets and full Tally Stock Summary
-    multi-row headers (Opening / Inwards / Outwards / Closing -> Quantity / Rate / Value).
-    """
+def _read_raw_rows(filename: str, content_bytes: bytes) -> list[list]:
+    """Read raw tabular rows from .xlsx, zip-.xls, HTML-.xls, XML-.xls, BIFF-.xls, or .csv/.tsv."""
     lower = (filename or "").lower()
-    rows_out = []
-
     if lower.endswith(".csv") or lower.endswith(".tsv"):
         text = content_bytes.decode("utf-8-sig", errors="replace")
         dialect = csv.Sniffer().sniff(text[:2048], delimiters=",\t;") if text.strip() else csv.excel
-        raw_rows = list(csv.reader(io.StringIO(text), dialect))
-    else:
-        raw_rows = None
-        # 1. Try OpenXML (.xlsx or zip-based .xls)
-        try:
-            wb = openpyxl.load_workbook(io.BytesIO(content_bytes), data_only=True)
-            ws = wb[wb.sheetnames[0]]
-            raw_rows = [[ws.cell(r, c).value for c in range(1, ws.max_column + 1)] for r in range(1, ws.max_row + 1)]
-        except Exception:
-            pass
+        return list(csv.reader(io.StringIO(text), dialect))
 
-        # 2. Try HTML / SpreadsheetML XML (common Tally .xls export formats)
-        if raw_rows is None:
-            head_txt = content_bytes[:4096].decode("utf-8-sig", errors="ignore").lower()
-            if "<table" in head_txt or "<html" in head_txt:
-                raw_rows = _extract_html_table_rows(content_bytes.decode("utf-8-sig", errors="replace"))
-            elif "<?xml" in head_txt or "<workbook" in head_txt:
-                raw_rows = _extract_xml_ss_rows(content_bytes.decode("utf-8-sig", errors="replace"))
+    # 1. OpenXML (.xlsx or zip-based .xls)
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(content_bytes), data_only=True)
+        ws = wb[wb.sheetnames[0]]
+        return [[ws.cell(r, c).value for c in range(1, ws.max_column + 1)] for r in range(1, ws.max_row + 1)]
+    except Exception:
+        pass
 
-        # 3. Try legacy binary BIFF .xls via xlrd
-        if raw_rows is None:
-            import xlrd
-            book = xlrd.open_workbook(file_contents=content_bytes)
-            sheet = book.sheet_by_index(0)
-            raw_rows = [[sheet.cell_value(r, c) for c in range(sheet.ncols)] for r in range(sheet.nrows)]
+    # 2. HTML / SpreadsheetML XML (common Tally .xls export formats)
+    head_txt = content_bytes[:4096].decode("utf-8-sig", errors="ignore").lower()
+    if "<table" in head_txt or "<html" in head_txt:
+        return _extract_html_table_rows(content_bytes.decode("utf-8-sig", errors="replace"))
+    if "<?xml" in head_txt or "<workbook" in head_txt:
+        return _extract_xml_ss_rows(content_bytes.decode("utf-8-sig", errors="replace"))
 
-    # Scan top 25 rows for Tally/Excel headers (including 2-row merged headers like Outwards -> Quantity)
+    # 3. Legacy binary BIFF .xls via xlrd
+    import xlrd
+    book = xlrd.open_workbook(file_contents=content_bytes)
+    sheet = book.sheet_by_index(0)
+    return [[sheet.cell_value(r, c) for c in range(sheet.ncols)] for r in range(sheet.nrows)]
+
+
+def _parse_date_token(tok: str) -> datetime.date | None:
+    m = re.match(r"^(\d{1,2})[-/\s]+([A-Za-z]{3,9})[-/\s]+(\d{2,4})$", (tok or "").strip())
+    if not m:
+        return None
+    day = int(m.group(1))
+    mon = MONTH_MAP.get(m.group(2)[:3].lower())
+    yr = int(m.group(3))
+    if yr < 100:
+        yr += 2000
+    if not mon:
+        return None
+    try:
+        return datetime.date(yr, mon, day)
+    except ValueError:
+        return None
+
+
+def _extract_date_range_meta(raw_rows: list[list]) -> dict:
+    """Detect Tally date range like '1-Nov-26 to 30-Nov-26' in top header rows."""
+    for row in raw_rows[:16]:
+        for cell in row:
+            s = str(cell or "").strip()
+            m = re.search(r"(\d{1,2}[-/\s]+[A-Za-z]{3,9}[-/\s]+\d{2,4})\s+to\s+(\d{1,2}[-/\s]+[A-Za-z]{3,9}[-/\s]+\d{2,4})", s, re.I)
+            if m:
+                d1 = _parse_date_token(m.group(1))
+                d2 = _parse_date_token(m.group(2))
+                end_lbl = m.group(2).strip()
+                days = ((d2 - d1).days + 1) if (d1 and d2 and d2 >= d1) else None
+                return {"period_label": end_lbl, "days": days, "stock_as_of": end_lbl}
+    return {"period_label": "", "days": None, "stock_as_of": ""}
+
+
+def _parse_raw_rows_for_target(raw_rows: list[list], target_type: str = "auto") -> tuple[list[dict], str]:
+    """
+    Extract {sr, name, qty} rows from raw_rows for target_type ('outward', 'stock', or 'auto').
+    Supports 1-row, 2-row, and 3-row Tally headers (e.g. Particulars -> Inwards/Outwards/Closing -> Quantity/(Alt. Units)/Rate/Value).
+    Always prefers '(Alt. Units)' (Sheets) over Sq. Meters 'Quantity' when present.
+    """
+    rows_out = []
     name_col = None
     sr_col = None
     header_row_idx = None
-    sub_header_row_idx = None
 
     for r_idx, row in enumerate(raw_rows[:25]):
         for c_idx, cell in enumerate(row):
@@ -834,7 +863,6 @@ def parse_tabular_upload(filename: str, content_bytes: bytes, target_type: str =
                 header_row_idx = r_idx
                 break
         if name_col is not None:
-            # Check for SR column on the same row
             for c_idx, cell in enumerate(row):
                 s = str(cell or "").strip().lower()
                 if s in ("sr", "sr.", "sr no", "s.no", "no", "#"):
@@ -846,52 +874,70 @@ def parse_tabular_upload(filename: str, content_bytes: bytes, target_type: str =
     start_idx = 0
 
     if name_col is not None and header_row_idx is not None:
-        max_cols = max((len(r) for r in raw_rows[header_row_idx:header_row_idx + 3]), default=0)
-        parent_row = raw_rows[header_row_idx]
-        next_row = raw_rows[header_row_idx + 1] if (header_row_idx + 1) < len(raw_rows) else []
+        # Inspect up to 3 rows (header_row_idx, +1, +2) for Tally 2-row or 3-row multi-level headers
+        r0 = raw_rows[header_row_idx]
+        r1 = raw_rows[header_row_idx + 1] if (header_row_idx + 1) < len(raw_rows) else []
+        r2 = raw_rows[header_row_idx + 2] if (header_row_idx + 2) < len(raw_rows) else []
 
-        # Check if next_row is a Tally sub-header row (Quantity / Rate / Value / Alt. Units)
-        next_row_text = " ".join(str(x or "").lower() for x in next_row)
-        has_sub_header = any(k in next_row_text for k in ["quantity", "qty", "rate", "value", "amount", "alt. units"])
-        if has_sub_header:
-            sub_header_row_idx = header_row_idx + 1
-            start_idx = sub_header_row_idx + 1
+        r1_txt = " ".join(str(x or "").lower() for x in r1)
+        r2_txt = " ".join(str(x or "").lower() for x in r2)
+        leaf_kw = ("quantity", "qty", "rate", "value", "amount", "alt. units", "(alt")
+        grp_kw = ("inward", "outward", "closing", "opening")
+
+        if any(k in r2_txt for k in leaf_kw) and any(k in r1_txt for k in grp_kw):
+            # 3-row Tally Godown Summary header (Particulars -> Inwards/Outwards/Closing -> Quantity/(Alt. Units)/Rate/Value)
+            group_row = r1
+            leaf_row = r2
+            start_idx = header_row_idx + 3
+        elif any(k in r1_txt for k in leaf_kw) or any(k in r1_txt for k in grp_kw):
+            group_row = r0
+            leaf_row = r1
+            start_idx = header_row_idx + 2
         else:
+            group_row = r0
+            leaf_row = r0
             start_idx = header_row_idx + 1
 
-        # Forward-fill merged parent labels (Opening / Inwards / Outwards / Closing) across spanned columns
+        max_cols = max(len(r0), len(r1), len(r2), 1)
+        # Forward-fill group labels across merged/spanned columns
         group_labels = []
         last_grp = ""
         for c in range(max_cols):
-            val = str(parent_row[c] if c < len(parent_row) and parent_row[c] is not None else "").strip()
-            if val:
+            val = str(group_row[c] if c < len(group_row) and group_row[c] is not None else "").strip()
+            if val and "particular" not in val.lower() and not re.search(r"\bto\b", val.lower()):
                 last_grp = val
             group_labels.append(last_grp)
 
-        # Score candidate numeric columns
+        # Check if sheet uses (Alt. Units) for sheets
+        sheet_has_alt = any(
+            "alt" in str((leaf_row[c] if c < len(leaf_row) else "") or "").lower()
+            for c in range(max_cols)
+        )
+
         best_score = -1
         for c in range(max_cols):
             if c == name_col or c == sr_col:
                 continue
-            top_lbl = str(parent_row[c] if c < len(parent_row) and parent_row[c] is not None else "").strip()
+            top_lbl = str(r0[c] if c < len(r0) and r0[c] is not None else "").strip()
             grp_lbl = group_labels[c]
-            sub_lbl = str(next_row[c] if has_sub_header and c < len(next_row) and next_row[c] is not None else "").strip()
-            combined = f"{grp_lbl} {top_lbl} {sub_lbl}".strip().lower()
+            leaf_lbl = str(leaf_row[c] if c < len(leaf_row) and leaf_row[c] is not None else "").strip()
+            combined = f"{grp_lbl} {top_lbl} {leaf_lbl}".strip().lower()
             if not combined:
                 continue
-            # Never pick Rate / Value / Amount columns
+            # Never pick Rate / Value / Amount / Opening / Inwards columns
             if any(bad in combined for bad in ["rate", "value", "amount", "val.", "price", "opening"]):
                 continue
             if "inward" in combined and "outward" not in combined:
                 continue
 
-            score = 0
-            is_qty = any(q in combined for q in ["qty", "quantity", "units", "nos", "pcs", "sheets"])
+            is_alt = "alt" in combined or "sheet" in combined
+            is_qty = is_alt or any(q in combined for q in ["qty", "quantity", "units", "nos", "pcs"])
             is_outward = any(o in combined for o in ["outward", "issued", "sales", "dispatch"])
             is_closing = any(cl in combined for cl in ["closing", "current stock", "stock on hand", "closing stock", "balance"])
 
+            score = 0
             if target_type == "outward":
-                if is_outward and (is_qty or not has_sub_header):
+                if is_outward and (is_qty or leaf_row is r0):
                     score = 120
                 elif is_outward:
                     score = 90
@@ -900,7 +946,7 @@ def parse_tabular_upload(filename: str, content_bytes: bytes, target_type: str =
                 elif "total" in combined and "grand" not in combined:
                     score = 40
             elif target_type == "stock":
-                if is_closing and (is_qty or not has_sub_header):
+                if is_closing and (is_qty or leaf_row is r0):
                     score = 120
                 elif is_closing:
                     score = 90
@@ -911,44 +957,53 @@ def parse_tabular_upload(filename: str, content_bytes: bytes, target_type: str =
                 elif "balance" in combined:
                     score = 50
             else:
-                if (is_outward or is_closing or "stock" in combined) and (is_qty or not has_sub_header):
+                if (is_outward or is_closing or "stock" in combined) and (is_qty or leaf_row is r0):
                     score = 100
                 elif is_qty:
                     score = 70
                 elif any(k in combined for k in ["outward", "stock", "closing", "balance", "total"]):
                     score = 50
 
-            if "alt" in combined:
-                score -= 5  # Prefer primary Quantity column if both primary and Alt. Units exist
+            if score <= 0:
+                continue
+
+            # CRITICAL: Mehta Impex tracks sheets in (Alt. Units), NOT Square Meters in Quantity!
+            if sheet_has_alt:
+                if is_alt:
+                    score += 150
+                elif "quantity" in leaf_lbl.lower() or "qty" in leaf_lbl.lower():
+                    score -= 40
 
             if score > best_score:
                 best_score = score
                 qty_col = c
-                detected_col_label = f"{grp_lbl} — {sub_lbl}".strip(" —") if (has_sub_header and sub_lbl and grp_lbl != sub_lbl) else (top_lbl or grp_lbl or sub_lbl)
+                if leaf_lbl and grp_lbl and grp_lbl.lower() != leaf_lbl.lower():
+                    detected_col_label = f"{grp_lbl} — {leaf_lbl}"
+                else:
+                    detected_col_label = leaf_lbl or grp_lbl or top_lbl
 
     # Fallback if simple 2-column (Name, Qty) or 3-column (SR, Name, Qty)
     if name_col is None or qty_col is None:
         for r_idx, row in enumerate(raw_rows):
             non_empty = [(c, v) for c, v in enumerate(row) if v is not None and str(v).strip() != ""]
-            if len(non_empty) >= 2:
-                if _parse_tally_number(non_empty[-1][1]) is not None:
-                    qty_col = non_empty[-1][0]
-                    if len(non_empty) >= 3 and str(non_empty[0][1]).strip().isdigit():
-                        sr_col = non_empty[0][0]
-                        name_col = non_empty[1][0]
-                    else:
-                        name_col = non_empty[0][0]
-                    start_idx = r_idx
-                    detected_col_label = "Auto-detected Qty"
-                    break
+            if len(non_empty) >= 2 and _parse_tally_number(non_empty[-1][1]) is not None:
+                qty_col = non_empty[-1][0]
+                if len(non_empty) >= 3 and str(non_empty[0][1]).strip().isdigit():
+                    sr_col = non_empty[0][0]
+                    name_col = non_empty[1][0]
+                else:
+                    name_col = non_empty[0][0]
+                start_idx = r_idx
+                detected_col_label = "Auto-detected Qty"
+                break
 
     if name_col is None or qty_col is None:
-        return ([], "") if return_meta else []
+        return [], ""
 
     skip_names = {
         "total", "grand total", "particulars", "(alt. units)", "alt. units",
         "closing balance", "outwards", "inwards", "opening balance", "stock summary",
-        "primary", "clear", "mirror", "figured", "reflective", "tinted", "deco",
+        "godown summary", "primary", "clear", "mirror", "figured", "reflective", "tinted", "deco",
     }
     for row in raw_rows[start_idx:]:
         if name_col >= len(row):
@@ -963,22 +1018,42 @@ def parse_tabular_upload(filename: str, content_bytes: bytes, target_type: str =
         raw_qty = row[qty_col] if qty_col < len(row) else None
         qty = _parse_tally_number(raw_qty)
         if qty is None:
-            # In a multi-column Tally Stock Summary, blank Outward cell for an item with other numbers means 0
-            has_other_nums = any(
-                c != name_col and c != sr_col and _parse_tally_number(row[c]) is not None
-                for c in range(len(row))
-            )
-            if has_other_nums:
-                qty = 0.0
-            else:
-                continue
+            # Blank (Alt. Units) for an active/discontinued item row means 0 sheets
+            # (even when Sq. Meters has tiny -0.01 / 0.04 residuals or row is empty)
+            qty = 0.0
         sr_val = row[sr_col] if (sr_col is not None and sr_col < len(row)) else None
         rows_out.append({
             "sr": sr_val,
             "name": name_str,
             "qty": int(qty) if qty == int(qty) else round(qty, 2),
         })
-    return (rows_out, detected_col_label) if return_meta else rows_out
+    return rows_out, detected_col_label
+
+
+def parse_tabular_upload(filename: str, content_bytes: bytes, target_type: str = "auto", return_meta: bool = False):
+    """Parse an uploaded Tally/Excel/CSV file into rows of {sr, name, qty}."""
+    raw_rows = _read_raw_rows(filename, content_bytes)
+    rows_out, col_lbl = _parse_raw_rows_for_target(raw_rows, target_type=target_type)
+    return (rows_out, col_lbl) if return_meta else rows_out
+
+
+def parse_tally_combined(filename: str, content_bytes: bytes) -> dict:
+    """Parse a combined Tally Godown/Stock Summary file extracting BOTH Outwards & Closing Balance (Alt. Units)."""
+    raw_rows = _read_raw_rows(filename, content_bytes)
+    date_meta = _extract_date_range_meta(raw_rows)
+    outward_rows, out_col = _parse_raw_rows_for_target(raw_rows, target_type="outward")
+    stock_rows, stk_col = _parse_raw_rows_for_target(raw_rows, target_type="stock")
+    return {
+        "period_label": date_meta["period_label"],
+        "days": date_meta["days"],
+        "stock_as_of": date_meta["stock_as_of"],
+        "outward_col": out_col,
+        "stock_col": stk_col,
+        "outward_rows": outward_rows,
+        "stock_rows": stock_rows,
+        "total_outward_sheets": round(sum(r["qty"] for r in outward_rows), 2),
+        "total_stock_sheets": round(sum(r["qty"] for r in stock_rows), 2),
+    }
 
 
 def build_upload_report(store: dict) -> dict:
@@ -1018,17 +1093,25 @@ def add_monthly_outward(store: dict, period_label: str, days: int | None, entrie
         p_meta["is_partial"] = p_meta["days"] < p_meta["full_month_days"]
         p_meta["month_fraction"] = round(p_meta["days"] / p_meta["full_month_days"], 4)
 
-    # Check if period label or id already exists
+    # Check if period label, id, or same (year, month) already exists (e.g. replacing partial 21-NOV with full 30-Nov-26)
     existing_idx = None
+    old_pid = None
     for idx, p in enumerate(periods):
-        if p["id"] == p_meta["id"] or p["label"].strip().lower() == p_meta["label"].strip().lower():
+        same_ym = (p.get("year") == p_meta.get("year") and p.get("month") == p_meta.get("month"))
+        if p["id"] == p_meta["id"] or p["label"].strip().lower() == p_meta["label"].strip().lower() or (replace_existing and same_ym):
             existing_idx = idx
-            p_meta["id"] = p["id"]
+            old_pid = p["id"]
+            if old_pid != p_meta["id"]:
+                for it in store.get("items", []):
+                    if old_pid in it.get("outward", {}):
+                        val = it["outward"].pop(old_pid)
+                        it["outward"].setdefault(p_meta["id"], val)
             break
 
     if existing_idx is not None:
         if replace_existing:
             periods[existing_idx] = p_meta
+            periods.sort(key=lambda p: (int(p.get("year", 0)), int(p.get("month", 0)), int(p.get("days", 0))))
     else:
         periods.append(p_meta)
         periods.sort(key=lambda p: (int(p.get("year", 0)), int(p.get("month", 0)), int(p.get("days", 0))))

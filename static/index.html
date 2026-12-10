@@ -53,8 +53,9 @@
         <button class="btn btn-outline" id="btnThemeToggle" title="Switch Light / Dark mode">
           🌙 Dark
         </button>
-        <button class="btn btn-primary" id="btnAddOutward">+ Add Monthly Outward</button>
-        <button class="btn btn-secondary" id="btnUpdateStock">Update Current Stock</button>
+        <button class="btn btn-primary" id="btnUploadTally" title="Upload Tally Godown Summary Excel to update BOTH Outward & Current Stock in 1 click">Upload Tally (1-Click)</button>
+        <button class="btn btn-outline" id="btnAddOutward">+ Outward Only</button>
+        <button class="btn btn-secondary" id="btnUpdateStock">Stock Only</button>
         <button class="btn btn-outline" id="btnAddItem">+ New Item / Size</button>
         <button class="btn btn-success" id="btnExportExcel">Export Excel</button>
         <button class="btn btn-primary" id="btnExportPdf" title="Download 1-2 page Purchase Order & Priority Refill PDF">Order PDF</button>
@@ -134,6 +135,50 @@
         </table>
       </div>
     </section>
+  </div>
+
+  <!-- MODAL: 1-CLICK TALLY GODOWN SUMMARY (OUTWARD + CURRENT STOCK) -->
+  <div class="modal-backdrop" id="modalTally" hidden>
+    <div class="modal">
+      <div class="modal-header">
+        <h3>1-Click Upload Tally Godown Summary (Outward + Stock)</h3>
+        <button class="icon-close" data-close="modalTally">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="upload-zone">
+          <label class="upload-label">
+            <input type="file" id="tallyFileInput" accept=".xlsx,.xls,.csv,.tsv" />
+            <span>Choose Tally Godown Summary Excel (.xls / .xlsx) — reads (Alt. Units) Sheets automatically</span>
+          </label>
+        </div>
+        <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr">
+          <div class="form-field">
+            <label>Period / Month Label</label>
+            <input type="text" id="tallyPeriodLabel" placeholder="e.g. 30-Nov-26" />
+          </div>
+          <div class="form-field">
+            <label>Active Days</label>
+            <input type="number" id="tallyDays" placeholder="e.g. 30" min="1" max="31" />
+          </div>
+          <div class="form-field">
+            <label>Stock As Of Date</label>
+            <input type="text" id="tallyStockDate" placeholder="e.g. 30-Nov-26" />
+          </div>
+        </div>
+        <div class="parse-preview" id="tallyPreview"></div>
+        <div class="upload-report" id="tallyReportBox" hidden></div>
+      </div>
+      <div class="modal-footer">
+        <label class="checkbox-pill">
+          <input type="checkbox" id="tallyReplace" checked />
+          Replace partial/existing month
+        </label>
+        <div class="modal-btns">
+          <button class="btn btn-outline" data-close="modalTally">Close</button>
+          <button class="btn btn-primary" id="btnSubmitTally">Save Tally Report &amp; Recalculate</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- MODAL: ADD MONTHLY OUTWARD -->

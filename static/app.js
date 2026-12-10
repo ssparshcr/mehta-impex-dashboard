@@ -10,6 +10,8 @@
   let PARSED_OUTWARD_FILE = null;
   let PARSED_STOCK_ROWS = [];
   let PARSED_STOCK_FILE = null;
+  let PARSED_TALLY_DATA = null;
+  let PARSED_TALLY_FILE = null;
   let UPLOADS_LIST = [];
 
   const USER_CATEGORIES = ["Clear", "Mirror", "Figured", "Reflective", "Tinted", "Deco"];
@@ -36,6 +38,7 @@
     const canExport = canPerm("can_export");
     const canDelete = canPerm("can_delete_items");
 
+    $("btnUploadTally").hidden = !canUpload;
     $("btnAddOutward").hidden = !canUpload;
     $("btnUpdateStock").hidden = !canUpload;
     $("btnAddItem").hidden = !canEdit;
@@ -320,7 +323,10 @@
     });
 
     $("mainBody").innerHTML = rows.length ? rows.map((u) => {
-      const typeLbl = u.upload_type === "outward" ? "Monthly Outward" : u.upload_type === "stock" ? "Current Stock" : "Baseline Workbook";
+      const typeLbl =
+        u.upload_type === "tally_summary" ? "Tally Summary (Both)" :
+        u.upload_type === "outward" ? "Monthly Outward" :
+        u.upload_type === "stock" ? "Current Stock" : "Baseline Workbook";
       const sizeKb = (Number(u.size_bytes || 0) / 1024).toFixed(1) + " KB";
       return `
         <tr>
@@ -752,6 +758,75 @@
       </div>
     `;
   }
+
+  $("btnUploadTally").addEventListener("click", () => {
+    PARSED_TALLY_DATA = null;
+    PARSED_TALLY_FILE = null;
+    $("tallyPeriodLabel").value = "";
+    $("tallyDays").value = "";
+    $("tallyStockDate").value = "";
+    $("tallyPreview").textContent = "";
+    $("tallyReportBox").hidden = true;
+    $("modalTally").hidden = false;
+  });
+
+  $("tallyFileInput").addEventListener("change", (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const b64 = reader.result;
+      const res = await fetch("/api/tally/parse-combined", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: f.name, content_base64: b64 })
+      });
+      const json = await res.json();
+      if (!res.ok || json.error) {
+        $("tallyPreview").innerHTML = `<span class="neg">${esc(json.error || "Failed to parse Tally file")}</span>`;
+        return;
+      }
+      PARSED_TALLY_DATA = json;
+      PARSED_TALLY_FILE = { filename: f.name, content_base64: b64 };
+      if (json.period_label) $("tallyPeriodLabel").value = json.period_label;
+      if (json.days) $("tallyDays").value = json.days;
+      if (json.stock_as_of) $("tallyStockDate").value = json.stock_as_of;
+      $("tallyPreview").innerHTML = `
+        <b>${esc(f.name)}</b> parsed:<br/>
+        • Outward (${esc(json.outward_col || "Alt. Units")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${(json.outward_rows || []).length}</b> items<br/>
+        • Closing Stock (${esc(json.stock_col || "Alt. Units")}): <b>${fmt(json.total_stock_sheets)}</b> sheets across <b>${(json.stock_rows || []).length}</b> items
+      `;
+    };
+    reader.readAsDataURL(f);
+    e.target.value = "";
+  });
+
+  $("btnSubmitTally").addEventListener("click", async () => {
+    if (!PARSED_TALLY_DATA) return showToast("Choose a Tally Excel file first");
+    const periodLabel = $("tallyPeriodLabel").value.trim();
+    const stockAsOf = $("tallyStockDate").value.trim() || periodLabel;
+    if (!periodLabel) return showToast("Enter a Period / Month Label (e.g. 30-Nov-26)");
+
+    const res = await fetch("/api/tally/apply-combined", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        period_label: periodLabel,
+        days: $("tallyDays").value || null,
+        stock_as_of: stockAsOf,
+        outward_rows: PARSED_TALLY_DATA.outward_rows || [],
+        stock_rows: PARSED_TALLY_DATA.stock_rows || [],
+        uploaded_file: PARSED_TALLY_FILE,
+        replace_existing: $("tallyReplace").checked,
+        zero_missing: true
+      })
+    });
+    const json = await res.json();
+    if (!res.ok) return showToast(json.error || "Failed to apply Tally report");
+    renderUploadReport($("tallyReportBox"), `Updated ${periodLabel} (Outward + Stock)`, json);
+    showToast(`Tally ${periodLabel} saved & recalculated`);
+    await fetchDashboard();
+  });
 
   $("btnAddOutward").addEventListener("click", () => {
     PARSED_OUTWARD_ROWS = [];

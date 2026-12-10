@@ -40,7 +40,7 @@ class CloudDataSync:
             "Content-Type": "application/json",
         }
 
-    def _api(self, method: str, path: str, payload=None, timeout: int = 20):
+    def _api(self, method: str, path: str, payload=None, timeout: int = 30):
         url = f"https://api.github.com/repos/{self.repo}{path}"
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(url, data=data, headers=self._headers(), method=method)
@@ -51,6 +51,8 @@ class CloudDataSync:
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")
             return e.code, {"error": err_body}
+        except Exception as e:
+            return 0, {"error": str(e)}
 
     def get_status(self) -> dict:
         return {
@@ -157,7 +159,9 @@ class CloudDataSync:
 
         with self.lock:
             last_err = "Unknown error"
-            for _ in range(2):
+            for attempt in range(3):
+                if attempt > 0:
+                    time.sleep(1.5 * attempt)
                 st, ref_data = self._api("GET", f"/git/ref/heads/{self.branch}")
                 if st != 200 or "object" not in ref_data:
                     last_err = f"Failed to read branch ref ({st})"
