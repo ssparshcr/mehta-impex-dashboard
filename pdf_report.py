@@ -46,15 +46,17 @@ def generate_order_pdf(analysis: dict) -> bytes:
     items = analysis.get("items", [])
     k = analysis.get("kpis", {})
     stock_as_of = analysis.get("stock_as_of") or "Latest"
+    periods = analysis.get("periods", [])
+    outward_till = analysis.get("outward_updated_till") or (periods[-1]["label"] if periods else "Latest")
     now_str = datetime.datetime.now().strftime("%d-%b-%Y %H:%M")
 
     story = []
     story.append(Paragraph("MEHTA IMPEX — PURCHASE ORDER &amp; REFILL REPORT", title_st))
     story.append(
         Paragraph(
-            f"Stock as of: <b>{stock_as_of}</b> &nbsp;|&nbsp; Periods: <b>{len(analysis.get('periods', []))}</b> "
-            f"({analysis.get('total_equiv_months', 0)} equiv. months) &nbsp;|&nbsp; "
-            f"Formula Mode: <b>{analysis.get('mode', 'smart').upper()}</b> &nbsp;|&nbsp; Generated: {now_str}",
+            f"Current Stock: <b>{stock_as_of}</b> &nbsp;|&nbsp; "
+            f"Inward / Outward updated till: <b>{outward_till}</b> ({len(periods)} periods, {analysis.get('total_equiv_months', 0)} equiv. mo) &nbsp;|&nbsp; "
+            f"Mode: <b>{analysis.get('mode', 'smart').upper()}</b> &nbsp;|&nbsp; Generated: {now_str}",
             sub_st,
         )
     )
@@ -67,7 +69,7 @@ def generate_order_pdf(analysis: dict) -> bytes:
         Paragraph("<b>Total Need Refill (&lt;45D)</b><br/>"
                   f"<font size='11' color='#1d4ed8'>{k.get('critical_count', 0) + k.get('reorder_count', 0) + k.get('out_of_stock_count', 0)} items</font> "
                   f"({k.get('total_refill_units_1_5m', 0)} sheets for 1.5M)", cell_st),
-        Paragraph("<b>Current Stock on Hand</b><br/>"
+        Paragraph(f"<b>Current Stock ({stock_as_of})</b><br/>"
                   f"<font size='11' color='#0f172a'>{int(k.get('total_current_stock', 0)):,} sheets</font> "
                   f"({k.get('active_skus', 0)} active SKUs)", cell_st),
         Paragraph("<b>Dead &amp; Stagnant Capital</b><br/>"

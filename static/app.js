@@ -141,7 +141,8 @@
   function renderAll() {
     if (!DATA) return;
     const k = DATA.kpis;
-    $("metaSubtitle").textContent = `Stock as of ${DATA.stock_as_of || "Latest"} • ${DATA.periods.length} Periods (${DATA.total_equiv_months} months) • ${k.total_skus} SKUs • ${k.multi_size_family_count || 0} Multi-Size Families`;
+    const outwardTill = DATA.outward_updated_till || (DATA.periods?.length ? DATA.periods[DATA.periods.length - 1].label : "Latest");
+    $("metaSubtitle").textContent = `Current Stock: ${DATA.stock_as_of || "Latest"} • Inward/Outward till: ${outwardTill} (${DATA.periods.length} Periods, ${DATA.total_equiv_months} mo) • ${k.total_skus} SKUs • ${k.multi_size_family_count || 0} Multi-Size Families`;
     $("badgeUploads").textContent = DATA.uploads_count ?? UPLOADS_LIST.length ?? 0;
 
     const needRefillCount = k.critical_count + k.reorder_count + k.out_of_stock_count;
@@ -150,7 +151,7 @@
 
     $("countGrid").innerHTML = `
       <div class="count-card" onclick="window.__setView('all')">
-        <div class="count-label">Total Stock Items</div>
+        <div class="count-label">Total Stock (${esc(DATA.stock_as_of || "Latest")})</div>
         <div class="count-val">${k.active_skus} <span style="font-size:12px;color:var(--muted)">/ ${k.total_skus}</span></div>
         <div class="count-sub">${fmt(k.total_current_stock)} total sheets on hand</div>
       </div>
@@ -172,7 +173,7 @@
       <div class="count-card green" onclick="window.__setView('fastest')">
         <div class="count-label">Fastest Moving (A)</div>
         <div class="count-val">${classACount} <span style="font-size:12px;color:var(--muted)">SKUs</span></div>
-        <div class="count-sub">${fmt(k.total_outward)} total outward (${fmt(k.recent_outward)} recent)</div>
+        <div class="count-sub">${fmt(k.total_outward)} outward (till ${esc(outwardTill)})</div>
       </div>
       <div class="count-card" onclick="window.__setView('families')">
         <div class="count-label">Multi-Size Families</div>
@@ -423,7 +424,7 @@
       head += periods.map((p) => `<th class="num">${esc(p.label)}</th>`).join("");
     }
     head += `
-      <th class="num">Current Stock</th>
+      <th class="num">Current Stock (${esc(DATA.stock_as_of || "Latest")})</th>
       <th class="num">Total Out</th>
       <th class="num">1M Avg</th>
       <th class="num">1.5M Avg</th>
@@ -788,12 +789,16 @@
       }
       PARSED_TALLY_DATA = json;
       PARSED_TALLY_FILE = { filename: f.name, content_base64: b64 };
-      if (json.period_label) $("tallyPeriodLabel").value = json.period_label;
-      if (json.days) $("tallyDays").value = json.days;
+      const hasOutward = (json.outward_rows || []).length > 0;
+      $("tallyPeriodLabel").value = hasOutward ? (json.period_label || "") : "";
+      $("tallyDays").value = (hasOutward && json.days) ? json.days : "";
       if (json.stock_as_of) $("tallyStockDate").value = json.stock_as_of;
+      const outLine = hasOutward
+        ? `• Outward (${esc(json.outward_col || "Alt. Units")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${json.outward_rows.length}</b> items`
+        : `• Outward: <span style="color:var(--amber)">Not present in file — existing outward kept till ${esc(DATA?.outward_updated_till || "latest")}</span>`;
       $("tallyPreview").innerHTML = `
         <b>${esc(f.name)}</b> parsed:<br/>
-        • Outward (${esc(json.outward_col || "Alt. Units")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${(json.outward_rows || []).length}</b> items<br/>
+        ${outLine}<br/>
         • Closing Stock (${esc(json.stock_col || "Alt. Units")}): <b>${fmt(json.total_stock_sheets)}</b> sheets across <b>${(json.stock_rows || []).length}</b> items
       `;
     };
@@ -803,9 +808,11 @@
 
   $("btnSubmitTally").addEventListener("click", async () => {
     if (!PARSED_TALLY_DATA) return showToast("Choose a Tally Excel file first");
+    const hasOutward = (PARSED_TALLY_DATA.outward_rows || []).length > 0;
     const periodLabel = $("tallyPeriodLabel").value.trim();
     const stockAsOf = $("tallyStockDate").value.trim() || periodLabel;
-    if (!periodLabel) return showToast("Enter a Period / Month Label (e.g. 30-Nov-26)");
+    if (hasOutward && !periodLabel) return showToast("Enter a Period / Month Label (e.g. 30-Nov-26)");
+    if (!hasOutward && !stockAsOf) return showToast("Enter Closing Stock Date (e.g. 10-Dec-26)");
 
     const res = await fetch("/api/tally/apply-combined", {
       method: "POST",
@@ -823,8 +830,11 @@
     });
     const json = await res.json();
     if (!res.ok) return showToast(json.error || "Failed to apply Tally report");
-    renderUploadReport($("tallyReportBox"), `Updated ${periodLabel} (Outward + Stock)`, json);
-    showToast(`Tally ${periodLabel} saved & recalculated`);
+    const reportTitle = hasOutward
+      ? `Updated ${periodLabel} (Outward + Stock)`
+      : `Updated Current Stock (${stockAsOf}) • Outward kept till ${DATA?.outward_updated_till || "latest"}`;
+    renderUploadReport($("tallyReportBox"), reportTitle, json);
+    showToast(hasOutward ? `Tally ${periodLabel} saved & recalculated` : `Current Stock (${stockAsOf}) saved & recalculated`);
     await fetchDashboard();
   });
 

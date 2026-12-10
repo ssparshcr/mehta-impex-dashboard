@@ -641,9 +641,12 @@ def analyze_store(store: dict, mode: str = "smart", lookback_months: int = 3) ->
         families_list.append(fg)
     families_list.sort(key=lambda f: (-f["total_outward"], -f["total_stock"]))
 
+    outward_till = periods[-1]["label"] if periods else ""
+
     return {
         "company": store.get("company", "MEHTA IMPEX"),
         "stock_as_of": store.get("stock_as_of", ""),
+        "outward_updated_till": outward_till,
         "updated_at": store.get("updated_at", ""),
         "mode": mode,
         "lookback_months": lookback_months,
@@ -839,7 +842,8 @@ def _extract_date_range_meta(raw_rows: list[list]) -> dict:
                 d1 = _parse_date_token(m.group(1))
                 d2 = _parse_date_token(m.group(2))
                 end_lbl = m.group(2).strip()
-                days = ((d2 - d1).days + 1) if (d1 and d2 and d2 >= d1) else None
+                raw_days = ((d2 - d1).days + 1) if (d1 and d2 and d2 >= d1) else None
+                days = raw_days if (raw_days is not None and raw_days <= 31) else None
                 return {"period_label": end_lbl, "days": days, "stock_as_of": end_lbl}
     return {"period_label": "", "days": None, "stock_as_of": ""}
 
@@ -982,8 +986,8 @@ def _parse_raw_rows_for_target(raw_rows: list[list], target_type: str = "auto") 
                 else:
                     detected_col_label = leaf_lbl or grp_lbl or top_lbl
 
-    # Fallback if simple 2-column (Name, Qty) or 3-column (SR, Name, Qty)
-    if name_col is None or qty_col is None:
+    # Fallback if simple 2-column (Name, Qty) or 3-column (SR, Name, Qty) when no Tally header row was found
+    if name_col is None:
         for r_idx, row in enumerate(raw_rows):
             non_empty = [(c, v) for c, v in enumerate(row) if v is not None and str(v).strip() != ""]
             if len(non_empty) >= 2 and _parse_tally_number(non_empty[-1][1]) is not None:
@@ -1066,6 +1070,7 @@ def build_upload_report(store: dict) -> dict:
     return {
         "kpis": analysis["kpis"],
         "stock_as_of": analysis["stock_as_of"],
+        "outward_updated_till": analysis.get("outward_updated_till", ""),
         "total_equiv_months": analysis["total_equiv_months"],
         "top_refills": [
             {
@@ -1295,9 +1300,10 @@ def export_corrected_excel(store: dict, mode: str = "smart") -> bytes:
     req15m_ltr = get_column_letter(req15m_col)
     req15d_ltr = get_column_letter(req15d_col)
 
-    ws["B1"] = f"{analysis['company']} — CORRECTED STOCK ANALYSIS (As of {analysis['stock_as_of']})"
+    outward_till = analysis.get("outward_updated_till") or (periods[-1]["label"] if periods else "Latest")
+    ws["B1"] = f"{analysis['company']} — STOCK ANALYSIS (Current Stock: {analysis['stock_as_of']} | Inward/Outward till: {outward_till})"
     ws["B1"].font = title_font
-    ws["B2"] = f"Total Calendar Months: {analysis['total_equiv_months']} ({analysis['total_days']} days) | Partial months weighted accurately"
+    ws["B2"] = f"Outward Updated Till: {outward_till} | Total Calendar Months: {analysis['total_equiv_months']} ({analysis['total_days']} days) | Partial months weighted accurately"
     ws["B2"].font = Font(name="Calibri", size=10, italic=True, color="475569")
 
     # Row 3: month weight fractions for transparent Excel formulas!
@@ -1410,7 +1416,7 @@ def export_corrected_excel(store: dict, mode: str = "smart") -> bytes:
 
     # --- Sheet 2: Refill & Reorder Action List ---
     ws_ref = wb.create_sheet("Refill_Action_Plan")
-    ws_ref["A1"] = f"MEHTA IMPEX — REFILL & RESTOCK ACTION PLAN (As of {analysis['stock_as_of']})"
+    ws_ref["A1"] = f"MEHTA IMPEX — REFILL & RESTOCK ACTION PLAN (Current Stock: {analysis['stock_as_of']} | Inward/Outward till: {outward_till})"
     ws_ref["A1"].font = title_font
     ref_headers = [
         "Priority", "SR.", "Particulars", "Category", "Current Stock",
@@ -1448,7 +1454,7 @@ def export_corrected_excel(store: dict, mode: str = "smart") -> bytes:
 
     # --- Sheet 3: Dead & Stagnant Stock ---
     ws_dead = wb.create_sheet("Dead_&_Stagnant_Stock")
-    ws_dead["A1"] = f"MEHTA IMPEX — DEAD, STAGNANT & OVERSTOCKED REPORT (As of {analysis['stock_as_of']})"
+    ws_dead["A1"] = f"MEHTA IMPEX — DEAD, STAGNANT & OVERSTOCKED REPORT (Current Stock: {analysis['stock_as_of']} | Inward/Outward till: {outward_till})"
     ws_dead["A1"].font = title_font
     dead_headers = [
         "Status", "SR.", "Particulars", "Category", "Current Stock",

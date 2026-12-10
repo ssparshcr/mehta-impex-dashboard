@@ -326,10 +326,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 user = self._require_perm("can_upload")
                 if not user:
                     return
+                outward_rows = body.get("outward_rows", [])
+                stock_rows = body.get("stock_rows", [])
+                if not isinstance(outward_rows, list) or not isinstance(stock_rows, list) or (not outward_rows and not stock_rows):
+                    return self._send_json({"error": "outward_rows or stock_rows is required"}, status=400)
+
                 period_label = (body.get("period_label") or "").strip()
-                if not period_label:
-                    return self._send_json({"error": "period_label is required"}, status=400)
                 stock_as_of = (body.get("stock_as_of") or period_label).strip()
+                if outward_rows and not period_label:
+                    return self._send_json({"error": "period_label is required when outward rows are present"}, status=400)
+                if not outward_rows and not stock_as_of:
+                    return self._send_json({"error": "stock_as_of date is required"}, status=400)
                 days = body.get("days")
                 try:
                     days_int = int(days) if days not in (None, "", 0, "0") else None
@@ -338,16 +345,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if days_int is not None and (days_int < 1 or days_int > 31):
                     return self._send_json({"error": "days must be between 1 and 31"}, status=400)
 
-                outward_rows = body.get("outward_rows", [])
-                stock_rows = body.get("stock_rows", [])
-                if not isinstance(outward_rows, list) or not isinstance(stock_rows, list) or (not outward_rows and not stock_rows):
-                    return self._send_json({"error": "outward_rows or stock_rows is required"}, status=400)
-
                 replace_existing = bool(body.get("replace_existing", True))
                 zero_missing = bool(body.get("zero_missing", True))
 
-                bk = auth.create_backup(f"before_tally_{period_label}", actor=user["username"])
-                res_out = engine.add_monthly_outward(store, period_label, days_int, outward_rows, replace_existing=replace_existing) if outward_rows else {"matched": 0, "added_new": 0, "new_items_detail": [], "period": {}}
+                log_lbl = period_label if outward_rows else stock_as_of
+                bk = auth.create_backup(f"before_tally_{log_lbl}", actor=user["username"])
+                res_out = engine.add_monthly_outward(store, period_label, days_int, outward_rows, replace_existing=replace_existing) if outward_rows else {"matched": 0, "added_new": 0, "new_items_detail": [], "period": None}
                 res_stk = engine.update_current_stock(store, stock_as_of, stock_rows, zero_missing=zero_missing) if stock_rows else {"matched": 0, "added_new": 0, "new_items_detail": [], "stock_as_of": stock_as_of}
 
                 seen_new = {}
@@ -356,8 +359,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 new_items_detail = list(seen_new.values())
 
                 up_rec = _archive_upload_payload(
-                    "tally_summary",
-                    period_label,
+                    "tally_summary" if outward_rows else "stock",
+                    log_lbl,
                     body.get("uploaded_file"),
                     outward_rows or stock_rows,
                     max(res_out.get("matched", 0), res_stk.get("matched", 0)),
@@ -365,10 +368,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     user["username"],
                     bk["filename"] if bk else None,
                 )
+                detail_msg = (
+                    f"Imported Tally {period_label} (Outward: {sum(r.get('qty', 0) for r in outward_rows)} sheets, Stock as of {stock_as_of}: {sum(r.get('qty', 0) for r in stock_rows)} sheets)"
+                    if outward_rows
+                    else f"Imported Tally Closing Stock as of {stock_as_of} ({sum(r.get('qty', 0) for r in stock_rows)} sheets; outward unchanged)"
+                )
                 auth.log_event(
                     user["username"],
-                    "UPLOAD_TALLY_SUMMARY",
-                    f"Imported Tally {period_label} (Outward: {sum(r.get('qty', 0) for r in outward_rows)} sheets, Stock: {sum(r.get('qty', 0) for r in stock_rows)} sheets)",
+                    "UPLOAD_TALLY_SUMMARY" if outward_rows else "UPLOAD_STOCK",
+                    detail_msg,
                     backup_file=bk["filename"] if bk else None,
                     upload_id=up_rec["id"] if up_rec else None,
                     upload_filename=up_rec["original_filename"] if up_rec else None,
@@ -378,7 +386,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     files.append(f"backups/{bk['filename']}")
                 if up_rec:
                     files.append(f"uploads/{up_rec['stored_filename']}")
-                synced, sync_msg = auth.sync_to_cloud(files, f"Tally summary {period_label} by {user['username']}")
+                synced, sync_msg = auth.sync_to_cloud(files, f"Tally {'summary ' + period_label if outward_rows else 'stock ' + stock_as_of} by {user['username']}")
                 return self._send_json({
                     "ok": True,
                     "cloud_synced": synced,
