@@ -832,8 +832,40 @@ def _parse_date_token(tok: str) -> datetime.date | None:
         return None
 
 
-def _extract_date_range_meta(raw_rows: list[list]) -> dict:
-    """Detect Tally date range like '1-Nov-26 to 30-Nov-26' in top header rows."""
+def _ist_today() -> datetime.date:
+    """Return current calendar date in IST (UTC+5:30)."""
+    return (datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)).date()
+
+
+def _extract_date_from_filename(filename: str) -> datetime.date | None:
+    """Extract an explicit date token like '10-12-26', '10_Dec_26', or '30-11-2026' from filename."""
+    s = str(filename or "")
+    m = re.search(r"(?:^|[^0-9])(\d{1,2})[-_.\s]+([A-Za-z]{3,9}|\d{1,2})[-_.\s]+(\d{2,4})(?:[^0-9]|$)", s)
+    if not m:
+        return None
+    d_tok, m_tok, y_tok = m.group(1), m.group(2), m.group(3)
+    if m_tok.isdigit():
+        try:
+            day = int(d_tok)
+            mon = int(m_tok)
+            yr = int(y_tok)
+            if yr < 100:
+                yr += 2000
+            return datetime.date(yr, mon, day)
+        except ValueError:
+            return None
+    return _parse_date_token(f"{d_tok}-{m_tok}-{y_tok}")
+
+
+def _extract_date_range_meta(raw_rows: list[list], filename: str = "") -> dict:
+    """
+    Detect Tally date range like '1-Nov-26 to 30-Nov-26' in top header rows.
+    If Tally prints a future month-end date (e.g. '1-Dec-26 to 31-Dec-26' exported mid-month),
+    prevent auto-filling future '31-Dec-26' as a full 31-day month and attach a warning.
+    """
+    today_ist = _ist_today()
+    file_date = _extract_date_from_filename(filename)
+
     for row in raw_rows[:16]:
         for cell in row:
             s = str(cell or "").strip()
@@ -842,10 +874,54 @@ def _extract_date_range_meta(raw_rows: list[list]) -> dict:
                 d1 = _parse_date_token(m.group(1))
                 d2 = _parse_date_token(m.group(2))
                 end_lbl = m.group(2).strip()
+                same_month = bool(d1 and d2 and d2 >= d1 and d1.year == d2.year and d1.month == d2.month)
                 raw_days = ((d2 - d1).days + 1) if (d1 and d2 and d2 >= d1) else None
-                days = raw_days if (raw_days is not None and raw_days <= 31) else None
-                return {"period_label": end_lbl, "days": days, "stock_as_of": end_lbl}
-    return {"period_label": "", "days": None, "stock_as_of": ""}
+                days = raw_days if (raw_days is not None and raw_days <= 31 and same_month) else None
+
+                future_detected = bool(d2 and d2 > today_ist)
+                effective_lbl = end_lbl
+                warning = ""
+                if future_detected:
+                    cap_end = today_ist
+                    if file_date and d1 <= file_date <= today_ist and file_date <= d2:
+                        cap_end = file_date
+                    elif d1 and d1 > today_ist:
+                        cap_end = d2
+                    effective_lbl = cap_end.strftime("%d-%b-%y")
+                    if same_month and cap_end >= d1:
+                        days = (cap_end - d1).days + 1
+                    else:
+                        days = None
+                    warning = (
+                        f"Tally header says '{s}' ({end_lbl} is in the future vs today {today_ist.strftime('%d-%b-%y')}). "
+                        f"Adjusted default to '{effective_lbl}' ({days or 'auto'} days) — please verify the exact cutoff date!"
+                    )
+                return {
+                    "period_label": effective_lbl,
+                    "days": days,
+                    "stock_as_of": effective_lbl,
+                    "future_header_detected": future_detected,
+                    "raw_date_range": s,
+                    "header_warning": warning,
+                }
+    if file_date and file_date <= today_ist:
+        lbl = file_date.strftime("%d-%b-%y")
+        return {
+            "period_label": lbl,
+            "days": file_date.day,
+            "stock_as_of": lbl,
+            "future_header_detected": False,
+            "raw_date_range": "",
+            "header_warning": "",
+        }
+    return {
+        "period_label": "",
+        "days": None,
+        "stock_as_of": "",
+        "future_header_detected": False,
+        "raw_date_range": "",
+        "header_warning": "",
+    }
 
 
 def _parse_raw_rows_for_target(raw_rows: list[list], target_type: str = "auto") -> tuple[list[dict], str]:
@@ -1044,13 +1120,16 @@ def parse_tabular_upload(filename: str, content_bytes: bytes, target_type: str =
 def parse_tally_combined(filename: str, content_bytes: bytes) -> dict:
     """Parse a combined Tally Godown/Stock Summary file extracting BOTH Outwards & Closing Balance (Alt. Units)."""
     raw_rows = _read_raw_rows(filename, content_bytes)
-    date_meta = _extract_date_range_meta(raw_rows)
+    date_meta = _extract_date_range_meta(raw_rows, filename=filename)
     outward_rows, out_col = _parse_raw_rows_for_target(raw_rows, target_type="outward")
     stock_rows, stk_col = _parse_raw_rows_for_target(raw_rows, target_type="stock")
     return {
         "period_label": date_meta["period_label"],
         "days": date_meta["days"],
         "stock_as_of": date_meta["stock_as_of"],
+        "future_header_detected": date_meta["future_header_detected"],
+        "raw_date_range": date_meta["raw_date_range"],
+        "header_warning": date_meta["header_warning"],
         "outward_col": out_col,
         "stock_col": stk_col,
         "outward_rows": outward_rows,
@@ -1176,6 +1255,59 @@ def add_monthly_outward(store: dict, period_label: str, days: int | None, entrie
         "matched": matched,
         "added_new": added_new,
         "new_items_detail": new_items_detail,
+        "report": build_upload_report(store),
+    }
+
+
+def is_future_date_label(label: str) -> tuple[bool, datetime.date | None, datetime.date]:
+    """Check whether a period/stock date label resolves strictly after today's IST date."""
+    today_ist = _ist_today()
+    d = _parse_date_token(str(label or "").strip())
+    return (bool(d and d > today_ist), d, today_ist)
+
+
+def relabel_period(
+    store: dict,
+    old_period_id: str,
+    new_label: str,
+    new_days: int | None = None,
+    new_stock_as_of: str | None = None,
+) -> dict:
+    """Correct a saved period's label/days (and optionally stock_as_of) while preserving outward data."""
+    periods = store.get("periods", [])
+    target_idx = next(
+        (i for i, p in enumerate(periods) if p.get("id") == old_period_id or p.get("label", "").lower() == old_period_id.lower()),
+        None,
+    )
+    if target_idx is None:
+        raise ValueError(f"Period '{old_period_id}' not found")
+
+    old_p = periods[target_idx]
+    old_pid = old_p["id"]
+    p_meta = parse_period_header(new_label, old_p.get("year"), old_p.get("month"))
+    if new_days is not None and int(new_days) > 0:
+        p_meta["days"] = int(new_days)
+        p_meta["is_partial"] = p_meta["days"] < p_meta["full_month_days"]
+        p_meta["month_fraction"] = round(p_meta["days"] / p_meta["full_month_days"], 4)
+
+    new_pid = p_meta["id"]
+    if old_pid != new_pid:
+        for it in store.get("items", []):
+            out = it.get("outward", {})
+            if old_pid in out:
+                val = out.pop(old_pid)
+                out[new_pid] = val
+
+    periods[target_idx] = p_meta
+    periods.sort(key=lambda p: (int(p.get("year", 0)), int(p.get("month", 0)), int(p.get("days", 0))))
+    if new_stock_as_of:
+        store["stock_as_of"] = new_stock_as_of.strip()
+
+    save_store(store)
+    return {
+        "old_period": old_p,
+        "new_period": p_meta,
+        "stock_as_of": store.get("stock_as_of", ""),
         "report": build_upload_report(store),
     }
 

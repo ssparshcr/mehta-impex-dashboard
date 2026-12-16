@@ -347,8 +347,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
                 replace_existing = bool(body.get("replace_existing", True))
                 zero_missing = bool(body.get("zero_missing", True))
+                confirm_future = bool(body.get("confirm_future", False))
+
+                if not confirm_future:
+                    for chk_lbl in ([period_label] if outward_rows else []) + [stock_as_of]:
+                        is_fut, dt_val, today_ist = engine.is_future_date_label(chk_lbl)
+                        if is_fut:
+                            return self._send_json({
+                                "error": f"Date '{chk_lbl}' ({dt_val.strftime('%d-%b-%Y')}) is in the future compared to today ({today_ist.strftime('%d-%b-%Y')}). Set the actual cutoff date (e.g. 10-Dec-26) and active days first.",
+                                "code": "FUTURE_DATE",
+                            }, status=400)
 
                 log_lbl = period_label if outward_rows else stock_as_of
+                orig_fn = (body.get("uploaded_file") or {}).get("filename") or ""
+                recent_ups = auth.list_uploads(limit=1)
+                if recent_ups:
+                    last_u = recent_ups[0]
+                    try:
+                        last_ts = datetime.datetime.fromisoformat(last_u.get("timestamp", ""))
+                        secs_ago = abs((datetime.datetime.now() - last_ts).total_seconds())
+                    except Exception:
+                        secs_ago = 999
+                    if secs_ago <= 15 and last_u.get("label") == log_lbl and last_u.get("original_filename") == orig_fn and last_u.get("uploaded_by") == user["username"]:
+                        return self._send_json({
+                            "ok": True,
+                            "deduplicated": True,
+                            "cloud_synced": True,
+                            "upload_record": last_u,
+                            "stock_as_of": store.get("stock_as_of", stock_as_of),
+                            "matched": last_u.get("matched_count", 0),
+                            "added_new": last_u.get("added_new", 0),
+                            "new_items_detail": [],
+                            "report": engine.build_upload_report(store),
+                        })
+
                 bk = auth.create_backup(f"before_tally_{log_lbl}", actor=user["username"])
                 res_out = engine.add_monthly_outward(store, period_label, days_int, outward_rows, replace_existing=replace_existing) if outward_rows else {"matched": 0, "added_new": 0, "new_items_detail": [], "period": None}
                 res_stk = engine.update_current_stock(store, stock_as_of, stock_rows, zero_missing=zero_missing) if stock_rows else {"matched": 0, "added_new": 0, "new_items_detail": [], "stock_as_of": stock_as_of}
@@ -474,6 +506,37 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     files.append(f"uploads/{up_rec['stored_filename']}")
                 synced, sync_msg = auth.sync_to_cloud(files, f"Update stock {res['stock_as_of']} by {user['username']}")
                 return self._send_json({"ok": True, "cloud_synced": synced, "cloud_msg": sync_msg, "upload_record": up_rec, **res})
+
+            if path == "/api/periods/relabel":
+                user = self._require_perm("can_edit_items")
+                if not user:
+                    return
+                old_id = (body.get("period_id") or "").strip()
+                new_label = (body.get("new_label") or "").strip()
+                if not old_id or not new_label:
+                    return self._send_json({"error": "period_id and new_label are required"}, status=400)
+                new_days = body.get("new_days")
+                try:
+                    new_days_int = int(new_days) if new_days not in (None, "", 0, "0") else None
+                except (TypeError, ValueError):
+                    return self._send_json({"error": "new_days must be an integer 1..31"}, status=400)
+                new_stock_as_of = (body.get("new_stock_as_of") or "").strip() or None
+                bk = auth.create_backup(f"before_relabel_{old_id}", actor=user["username"])
+                try:
+                    res = engine.relabel_period(store, old_id, new_label, new_days=new_days_int, new_stock_as_of=new_stock_as_of)
+                except ValueError as ve:
+                    return self._send_json({"error": str(ve)}, status=404)
+                auth.log_event(
+                    user["username"],
+                    "RELABEL_PERIOD",
+                    f"Corrected period {old_id} -> {res['new_period']['label']} ({res['new_period']['days']} days, stock_as_of={res['stock_as_of']})",
+                    backup_file=bk["filename"] if bk else None,
+                )
+                files = ["stock_store.json", "audit_log.json"]
+                if bk:
+                    files.append(f"backups/{bk['filename']}")
+                synced, sync_msg = auth.sync_to_cloud(files, f"Fix period {old_id} -> {res['new_period']['label']} by {user['username']}")
+                return self._send_json({"ok": True, "cloud_synced": synced, "cloud_msg": sync_msg, **res})
 
             if path == "/api/item/update":
                 user = self._require_perm("can_edit_items")
