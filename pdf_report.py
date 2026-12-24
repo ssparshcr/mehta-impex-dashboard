@@ -226,3 +226,175 @@ def generate_order_pdf(analysis: dict) -> bytes:
 
     doc.build(story)
     return buf.getvalue()
+
+
+def _format_stock_as_on(stock_as_of: str) -> str:
+    """Format '10-Dec-26' -> '10 Dec 26' cleanly for the 1-page report header."""
+    s = (stock_as_of or "").strip()
+    if not s:
+        return "latest"
+    for fmt in ("%d-%b-%y", "%d-%b-%Y", "%d-%m-%y", "%d-%m-%Y", "%d/%m/%y", "%d/%m/%Y"):
+        try:
+            dt = datetime.datetime.strptime(s, fmt)
+            return f"{dt.day} {dt.strftime('%b %y')}"
+        except ValueError:
+            pass
+    return s.replace("-", " ")
+
+
+def _qty_green_color(qty: float, max_qty: float) -> colors.Color:
+    """
+    Replicate Excel 2-color scale (white -> green #57bb8a) per category.
+    0 / lowest = white (#ffffff), highest in category = #57bb8a (RGB 87, 187, 138).
+    """
+    if max_qty <= 0 or qty <= 0:
+        return colors.white
+    t = max(0.0, min(1.0, qty / max_qty))
+    r = round(255 + (87 - 255) * t) / 255.0
+    g = round(255 + (187 - 255) * t) / 255.0
+    b = round(255 + (138 - 255) * t) / 255.0
+    return colors.Color(r, g, b)
+
+
+def _fmt_qty(val: float) -> str:
+    if abs(val - round(val)) < 1e-6:
+        return str(int(round(val)))
+    return f"{val:.1f}"
+
+
+def generate_current_stock_pdf(analysis: dict) -> bytes:
+    """
+    Generate a clean 1-page Current Stock Report PDF matching the user's template:
+      - Title: 'stock as on <date>' (dynamically from latest stock_as_of)
+      - 2-column layout: Left = clear, tinted, figured | Right = mirror, reflective, deco
+      - Independent white-to-green Excel color scale on each category's Qty column
+      - Automatically excludes discontinued (X) & dormant/empty items, plus respects manual overrides
+      - Auto-scales row height/font slightly if items grow so output stays strictly 1 page.
+    """
+    from reportlab.pdfgen import canvas as pdf_canvas
+
+    stock_as_of = analysis.get("stock_as_of") or "Latest"
+    date_label = _format_stock_as_on(stock_as_of)
+
+    left_cats = ["Clear", "Tinted", "Figured"]
+    right_cats = ["Mirror", "Reflective", "Deco"]
+
+    by_cat: dict[str, list[dict]] = {c: [] for c in left_cats + right_cats}
+    for x in analysis.get("items", []):
+        if not x.get("in_stock_report", False):
+            continue
+        cat = x.get("category", "Deco")
+        by_cat.setdefault(cat, []).append(x)
+
+    # Sort each category alphabetically by Particulars (matches Excel template)
+    for cat in by_cat:
+        by_cat[cat].sort(key=lambda r: (r["name"].upper(), r["sr"]))
+
+    # Handle any unexpected custom category gracefully by putting it in the shorter column
+    extra_cats = [c for c in sorted(by_cat) if c not in left_cats and c not in right_cats and by_cat[c]]
+    for ec in extra_cats:
+        l_rows = sum(len(by_cat.get(c, [])) + 2 for c in left_cats)
+        r_rows = sum(len(by_cat.get(c, [])) + 2 for c in right_cats)
+        if l_rows <= r_rows:
+            left_cats.append(ec)
+        else:
+            right_cats.append(ec)
+
+    # Page geometry (A4 portrait: 210mm x 297mm)
+    page_w, page_h = A4
+    margin_x = 14 * mm
+    margin_top = 15 * mm
+    margin_bottom = 12 * mm
+    title_block_h = 10 * mm
+    col_gap = 12 * mm
+    col_w = (page_w - 2 * margin_x - col_gap) / 2.0
+    qty_w = 16.5 * mm
+    name_w = col_w - qty_w
+    avail_h = page_h - margin_top - margin_bottom - title_block_h
+
+    # Auto-calculate row height so BOTH columns strictly fit on 1 single A4 page
+    def column_units(cats: list[str]) -> float:
+        total = 0.0
+        non_empty = [c for c in cats if by_cat.get(c)]
+        for idx, c in enumerate(non_empty):
+            total += 1.25  # category header row
+            total += len(by_cat[c])
+            if idx < len(non_empty) - 1:
+                total += 1.55  # clean breathing gap between sections
+        return total
+
+    max_units = max(column_units(left_cats), column_units(right_cats), 1.0)
+    row_h = min(4.55 * mm, max(3.0 * mm, avail_h / max_units))
+    font_sz = min(7.1, max(5.2, row_h / mm * 1.55))
+    hdr_sz = min(7.4, max(5.6, font_sz + 0.3))
+    cat_gap = row_h * 1.55
+    hdr_h = row_h * 1.25
+
+    buf = io.BytesIO()
+    c = pdf_canvas.Canvas(buf, pagesize=A4)
+    c.setTitle(f"Current Stock Report — {date_label}")
+
+    # Title: 'stock as on <date>'
+    c.setFillColor(colors.HexColor("#111827"))
+    c.setFont("Helvetica", 9.0)
+    c.drawString(margin_x, page_h - margin_top - 4 * mm, f"stock as on {date_label}")
+
+    grid_line = colors.HexColor("#e5e7eb")
+    text_dark = colors.HexColor("#111827")
+    cat_hdr_color = colors.HexColor("#111827")
+
+    def draw_column(cats: list[str], x_start: float) -> None:
+        y = page_h - margin_top - title_block_h
+        non_empty = [cat for cat in cats if by_cat.get(cat)]
+        for s_idx, cat in enumerate(non_empty):
+            rows = by_cat[cat]
+            max_qty = max((float(r.get("current_stock", 0) or 0) for r in rows), default=0.0)
+
+            # Lowercase category title matching user's PDF ('clear', 'tinted', 'figured', 'mirror', 'reflective', 'deco')
+            c.setFillColor(cat_hdr_color)
+            c.setFont("Helvetica-Bold", hdr_sz)
+            c.drawString(x_start + 1.0, y - hdr_h + 2.2, cat.lower())
+            # Subtle bottom rule under category header
+            c.setStrokeColor(colors.HexColor("#cbd5e1"))
+            c.setLineWidth(0.45)
+            c.line(x_start, y - hdr_h, x_start + col_w, y - hdr_h)
+            y -= hdr_h
+
+            for r_item in rows:
+                qty = float(r_item.get("current_stock", 0) or 0)
+                cell_bg = _qty_green_color(qty, max_qty)
+
+                # Qty cell green scale background
+                c.setFillColor(cell_bg)
+                c.rect(x_start + name_w, y - row_h, qty_w, row_h, stroke=0, fill=1)
+
+                # Particulars text (clean truncation if extraordinarily long)
+                c.setFillColor(text_dark)
+                c.setFont("Helvetica", font_sz)
+                nm = r_item["name"]
+                max_txt_w = name_w - 3.0
+                while len(nm) > 10 and c.stringWidth(nm, "Helvetica", font_sz) > max_txt_w:
+                    nm = nm[:-2].rstrip() + "…"
+                text_y = y - row_h + (row_h - font_sz * 0.72) / 2.0 + 0.3
+                c.drawString(x_start + 1.0, text_y, nm)
+
+                # Qty right-aligned inside color-scaled cell
+                qty_str = _fmt_qty(qty)
+                c.drawRightString(x_start + col_w - 2.2, text_y, qty_str)
+
+                # Clean subtle horizontal divider
+                c.setStrokeColor(grid_line)
+                c.setLineWidth(0.25)
+                c.line(x_start, y - row_h, x_start + col_w, y - row_h)
+
+                y -= row_h
+
+            if s_idx < len(non_empty) - 1:
+                y -= cat_gap
+
+    draw_column(left_cats, margin_x)
+    draw_column(right_cats, margin_x + col_w + col_gap)
+
+    c.showPage()
+    c.save()
+    return buf.getvalue()

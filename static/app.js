@@ -43,6 +43,7 @@
     $("btnUpdateStock").hidden = !canUpload;
     $("btnAddItem").hidden = !canEdit;
     $("btnExportExcel").hidden = !canExport;
+    $("btnExportStockPdf").hidden = !canExport;
     $("btnExportPdf").hidden = !canExport;
     $("btnAdminPortal").hidden = !isAdmin;
     $("btnDeleteItem").hidden = !canDelete;
@@ -615,6 +616,7 @@
     $("editFamily").value = x.family || "";
     $("editNotes").value = x.notes || "";
     $("editDiscontinued").checked = !!x.discontinued;
+    $("editShowInStockReport").checked = !!x.in_stock_report;
 
     $("editMonthsGrid").innerHTML = DATA.periods.map((p) => `
       <div class="edit-month-cell">
@@ -642,6 +644,7 @@
       family: $("editFamily").value.trim(),
       notes: $("editNotes").value,
       discontinued: $("editDiscontinued").checked,
+      show_in_stock_report: $("editShowInStockReport").checked,
       outward,
     };
     const res = await fetch("/api/item/update", {
@@ -677,6 +680,7 @@
   $("chkHideX").addEventListener("change", () => { renderCategoryPills(); renderCurrentView(); });
   $("modeSelect").addEventListener("change", (e) => { CURRENT_MODE = e.target.value; fetchDashboard(); });
   $("btnExportExcel").addEventListener("click", () => { window.location.href = `/api/export/excel?mode=${encodeURIComponent(CURRENT_MODE)}`; });
+  $("btnExportStockPdf").addEventListener("click", () => { window.location.href = `/api/export/stock-pdf?mode=${encodeURIComponent(CURRENT_MODE)}`; });
   $("btnExportPdf").addEventListener("click", () => { window.location.href = `/api/export/pdf?mode=${encodeURIComponent(CURRENT_MODE)}`; });
 
   // Formula Info Modal

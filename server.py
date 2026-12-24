@@ -165,6 +165,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 filename=rec.get("original_filename") or rec.get("stored_filename"),
             )
 
+        if path == "/api/export/stock-pdf":
+            user = self._require_perm("can_export")
+            if not user:
+                return
+            mode = qs.get("mode", ["smart"])[0]
+            if mode not in ("smart", "overall", "recent"):
+                mode = "smart"
+            store = engine.ensure_store()
+            analysis = engine.analyze_store(store, mode=mode)
+            pdf_bytes = pdf_report.generate_current_stock_pdf(analysis)
+            safe_date = re.sub(r"[^A-Za-z0-9._-]+", "_", store.get("stock_as_of") or "latest")
+            auth.log_event(user["username"], "EXPORT_STOCK_PDF", f"Downloaded 1-page Current Stock Report PDF ({store.get('stock_as_of') or 'latest'})")
+            return self._send_bytes(
+                pdf_bytes,
+                "application/pdf",
+                filename=f"Current_Stock_Report_{safe_fn_part(safe_date)}.pdf",
+            )
+
         if path == "/api/export/pdf":
             user = self._require_perm("can_export")
             if not user:
@@ -577,6 +595,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     target_item["family"] = str(body["family"]).strip()
                 if "discontinued" in body:
                     target_item["discontinued"] = bool(body["discontinued"])
+                if "show_in_stock_report" in body:
+                    val_sr = body["show_in_stock_report"]
+                    target_item["show_in_stock_report"] = None if val_sr is None else bool(val_sr)
                 if "notes" in body:
                     target_item["notes"] = str(body["notes"])
                 if isinstance(body.get("outward"), dict):

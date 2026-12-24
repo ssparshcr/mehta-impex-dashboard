@@ -470,6 +470,21 @@ def analyze_store(store: dict, mode: str = "smart", lookback_months: int = 3) ->
             status = "HEALTHY"
             status_label = "Healthy Stock"
 
+        # Current Stock Report inclusion rule (matches user's 1-page template)
+        explicit_report_flag = item.get("show_in_stock_report", None)
+        if is_discontinued:
+            in_stock_report = False
+        elif explicit_report_flag is True:
+            in_stock_report = True
+        elif explicit_report_flag is False:
+            in_stock_report = False
+        elif stock > 0:
+            in_stock_report = True
+        elif status in ("EMPTY_INACTIVE", "DORMANT_ZERO"):
+            in_stock_report = False
+        else:
+            in_stock_report = True
+
         # ABC Velocity Tier (computed later after sorting, placeholder here)
         row_out = {
             "sr": item["sr"],
@@ -480,6 +495,8 @@ def analyze_store(store: dict, mode: str = "smart", lookback_months: int = 3) ->
             "family": item.get("family", ""),
             "brand": item.get("brand", ""),
             "discontinued": is_discontinued,
+            "show_in_stock_report": explicit_report_flag,
+            "in_stock_report": in_stock_report,
             "notes": item.get("notes", ""),
             "outward": outward_map,
             "series": series,
