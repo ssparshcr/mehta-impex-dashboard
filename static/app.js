@@ -773,6 +773,8 @@
     $("tallyDetectedBox").hidden = true;
     $("tallyAmbiguousChoice").hidden = true;
     $("tallyPreview").textContent = "";
+    $("tallyErrorBox").hidden = true;
+    $("tallyErrorBox").textContent = "";
     $("tallyReportBox").hidden = true;
     $("pasteReportBox").hidden = true;
     $("pasteRowsInput").value = "";
@@ -792,128 +794,205 @@
     });
   });
 
-  function processSmartUploadFile(f) {
-    if (!f) return;
-    const extOk = /\.(xlsx|xls|csv|tsv)$/i.test(f.name || "");
-    if (!extOk) {
-      showToast("Please drop an Excel (.xls, .xlsx) or CSV/TSV file");
+  function showUploadError(msg) {
+    const box = $("tallyErrorBox");
+    if (!msg) {
+      box.hidden = true;
+      box.textContent = "";
       return;
     }
+    box.textContent = msg;
+    box.hidden = false;
+    showToast(msg);
+  }
+
+  async function safeParseJson(res) {
+    const txt = await res.text();
+    try {
+      return JSON.parse(txt);
+    } catch {
+      return { error: txt ? txt.slice(0, 180) : `HTTP ${res.status}` };
+    }
+  }
+
+  let LAST_PARSED_SIG = "";
+  let LAST_PARSED_TIME = 0;
+
+  function processSmartUploadFile(f) {
+    if (!f) return;
+    const sig = `${f.name}:${f.size}:${f.lastModified}`;
+    const now = Date.now();
+    if (sig === LAST_PARSED_SIG && now - LAST_PARSED_TIME < 400) return;
+    LAST_PARSED_SIG = sig;
+    LAST_PARSED_TIME = now;
+
+    const extOk = /\.(xlsx|xls|csv|tsv)$/i.test(f.name || "");
+    if (!extOk) {
+      showUploadError("Please select or drop an Excel (.xls, .xlsx) or CSV/TSV file.");
+      return;
+    }
+    showUploadError("");
     $("tallyReportBox").hidden = true;
     $("tallyPreview").innerHTML = `<span class="item-sub">Reading <b>${esc(f.name)}</b>...</span>`;
     const reader = new FileReader();
+    reader.onerror = () => {
+      showUploadError(`Could not read "${f.name}" from disk. Try browsing for the file.`);
+      $("tallyPreview").textContent = "";
+    };
     reader.onload = async () => {
-      const b64 = reader.result;
-      const res = await fetch("/api/tally/parse-combined", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: f.name, content_base64: b64 })
-      });
-      const json = await res.json();
-      if (!res.ok || json.error) {
-        $("tallyPreview").innerHTML = `<span class="neg">${esc(json.error || "Failed to parse uploaded file")}</span>`;
-        return;
+      try {
+        const b64 = reader.result;
+        const res = await fetch("/api/tally/parse-combined", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: f.name, content_base64: b64 })
+        });
+        const json = await safeParseJson(res);
+        if (!res.ok || json.error) {
+          $("tallyPreview").innerHTML = `<span class="neg">${esc(json.error || "Failed to parse uploaded file")}</span>`;
+          showUploadError(json.error || "Failed to parse uploaded file");
+          return;
+        }
+        PARSED_TALLY_DATA = json;
+        PARSED_TALLY_FILE = { filename: f.name, content_base64: b64 };
+        const dkind = json.detected_kind || ((json.outward_rows?.length && json.stock_rows?.length) ? "combined" : json.stock_rows?.length ? "stock_only" : json.outward_rows?.length ? "outward_only" : "empty");
+
+        const kindLabels = {
+          combined: "Combined Tally Summary (Outward + Current Stock)",
+          stock_only: "Current Stock Update Only (outward periods unchanged)",
+          outward_only: "Monthly Outward Report Only",
+          ambiguous: "2-Column List — please confirm whether these quantities are Current Stock or Outward:",
+          empty: "Could not find Particulars + Qty columns in this file"
+        };
+        $("tallyDetectedBox").hidden = false;
+        $("tallyDetectedLabel").textContent = kindLabels[dkind] || dkind;
+        $("tallyAmbiguousChoice").hidden = dkind !== "ambiguous";
+
+        if (dkind === "ambiguous") {
+          const sel = document.querySelector('input[name="ambigKind"]:checked')?.value || "stock_only";
+          updateDetectedFieldVisibility(sel);
+        } else {
+          updateDetectedFieldVisibility(dkind === "empty" ? "combined" : dkind);
+        }
+
+        const hasOut = dkind === "combined" || dkind === "outward_only";
+        $("tallyPeriodLabel").value = hasOut ? (json.period_label || "") : "";
+        $("tallyDays").value = (hasOut && json.days) ? json.days : "";
+        $("tallyStockDate").value = json.stock_as_of || DATA?.stock_as_of || "";
+
+        const warnHtml = json.future_header_detected
+          ? `<div style="margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.5);color:var(--amber);font-size:12px"><b>Date Check:</b> ${esc(json.header_warning || "Tally header contained a future date.")}</div>`
+          : "";
+        let summaryLines = "";
+        if (dkind === "combined") {
+          summaryLines = `• Outward (${esc(json.outward_col || "Alt. Units")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${json.outward_rows.length}</b> items<br/>• Closing Stock (${esc(json.stock_col || "Alt. Units")}): <b>${fmt(json.total_stock_sheets)}</b> sheets across <b>${json.stock_rows.length}</b> items`;
+        } else if (dkind === "stock_only") {
+          summaryLines = `• Closing Stock (${esc(json.stock_col || "Qty")}): <b>${fmt(json.total_stock_sheets)}</b> sheets across <b>${json.stock_rows.length}</b> items`;
+        } else if (dkind === "outward_only") {
+          summaryLines = `• Outward (${esc(json.outward_col || "Qty")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${json.outward_rows.length}</b> items`;
+        } else if (dkind === "ambiguous") {
+          summaryLines = `• Detected <b>${(json.fallback_rows || []).length}</b> items (total <b>${fmt((json.fallback_rows || []).reduce((a, b) => a + (b.qty || 0), 0))}</b> sheets)`;
+        } else {
+          summaryLines = `<span class="neg">No valid item rows found. Check column headings or use Paste Rows.</span>`;
+        }
+        $("tallyPreview").innerHTML = `${warnHtml}<b>${esc(f.name)}</b> parsed:<br/>${summaryLines}`;
+      } catch (err) {
+        $("tallyPreview").textContent = "";
+        showUploadError(`Upload preview failed: ${err?.message || "Network or server error"}`);
       }
-      PARSED_TALLY_DATA = json;
-      PARSED_TALLY_FILE = { filename: f.name, content_base64: b64 };
-      const dkind = json.detected_kind || ((json.outward_rows?.length && json.stock_rows?.length) ? "combined" : json.stock_rows?.length ? "stock_only" : json.outward_rows?.length ? "outward_only" : "empty");
-
-      const kindLabels = {
-        combined: "Combined Tally Summary (Outward + Current Stock)",
-        stock_only: "Current Stock Update Only (outward periods unchanged)",
-        outward_only: "Monthly Outward Report Only",
-        ambiguous: "2-Column List — please confirm whether these quantities are Current Stock or Outward:",
-        empty: "Could not find Particulars + Qty columns in this file"
-      };
-      $("tallyDetectedBox").hidden = false;
-      $("tallyDetectedLabel").textContent = kindLabels[dkind] || dkind;
-      $("tallyAmbiguousChoice").hidden = dkind !== "ambiguous";
-
-      if (dkind === "ambiguous") {
-        const sel = document.querySelector('input[name="ambigKind"]:checked')?.value || "stock_only";
-        updateDetectedFieldVisibility(sel);
-      } else {
-        updateDetectedFieldVisibility(dkind === "empty" ? "combined" : dkind);
-      }
-
-      const hasOut = dkind === "combined" || dkind === "outward_only";
-      $("tallyPeriodLabel").value = hasOut ? (json.period_label || "") : "";
-      $("tallyDays").value = (hasOut && json.days) ? json.days : "";
-      $("tallyStockDate").value = json.stock_as_of || DATA?.stock_as_of || "";
-
-      const warnHtml = json.future_header_detected
-        ? `<div style="margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.5);color:var(--amber);font-size:12px"><b>Date Check:</b> ${esc(json.header_warning || "Tally header contained a future date.")}</div>`
-        : "";
-      let summaryLines = "";
-      if (dkind === "combined") {
-        summaryLines = `• Outward (${esc(json.outward_col || "Alt. Units")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${json.outward_rows.length}</b> items<br/>• Closing Stock (${esc(json.stock_col || "Alt. Units")}): <b>${fmt(json.total_stock_sheets)}</b> sheets across <b>${json.stock_rows.length}</b> items`;
-      } else if (dkind === "stock_only") {
-        summaryLines = `• Closing Stock (${esc(json.stock_col || "Qty")}): <b>${fmt(json.total_stock_sheets)}</b> sheets across <b>${json.stock_rows.length}</b> items`;
-      } else if (dkind === "outward_only") {
-        summaryLines = `• Outward (${esc(json.outward_col || "Qty")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${json.outward_rows.length}</b> items`;
-      } else if (dkind === "ambiguous") {
-        summaryLines = `• Detected <b>${(json.fallback_rows || []).length}</b> items (total <b>${fmt((json.fallback_rows || []).reduce((a, b) => a + (b.qty || 0), 0))}</b> sheets)`;
-      } else {
-        summaryLines = `<span class="neg">No valid item rows found. Check column headings or use Paste Rows.</span>`;
-      }
-      $("tallyPreview").innerHTML = `${warnHtml}<b>${esc(f.name)}</b> parsed:<br/>${summaryLines}`;
     };
     reader.readAsDataURL(f);
   }
 
+  function extractDroppedFile(dt) {
+    if (!dt) return null;
+    if (dt.files && dt.files.length > 0) return dt.files[0];
+    if (dt.items && dt.items.length > 0) {
+      for (const item of dt.items) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) return f;
+        }
+      }
+    }
+    return null;
+  }
+
   $("tallyFileInput").addEventListener("change", (e) => {
-    const f = e.target.files[0];
+    const f = e.target.files?.[0];
     if (f) processSmartUploadFile(f);
     e.target.value = "";
   });
 
-  // Full drag-and-drop support on #tallyDropZone and #modalTally (also prevent browser opening dropped files)
+  // Full drag-and-drop support via full-overlay <input> + container listeners + dropEffect='copy'
   const dropZone = $("tallyDropZone");
-  let dragDepth = 0;
-  ["dragenter", "dragover"].forEach((evtName) => {
-    dropZone.addEventListener(evtName, (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (evtName === "dragenter") dragDepth++;
-      dropZone.classList.add("dragover");
-    });
-    $("modalTally").addEventListener(evtName, (e) => {
-      if ($("upPaneFile").hidden) return;
-      e.preventDefault();
-      e.stopPropagation();
-      dropZone.classList.add("dragover");
-    });
-  });
+  const fileInput = $("tallyFileInput");
 
-  dropZone.addEventListener("dragleave", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) dropZone.classList.remove("dragover");
-  });
-
-  $("modalTally").addEventListener("dragleave", (e) => {
-    if (e.target === $("modalTally")) dropZone.classList.remove("dragover");
-  });
-
-  function handleSmartDrop(e) {
-    e.preventDefault();
-    e.stopPropagation();
-    dragDepth = 0;
-    dropZone.classList.remove("dragover");
-    if ($("upPaneFile").hidden) setUploadModalTab("file");
-    const files = e.dataTransfer?.files;
-    if (files && files.length) processSmartUploadFile(files[0]);
+  function setDropHighlight(active) {
+    dropZone.classList.toggle("dragover", !!active);
   }
-  dropZone.addEventListener("drop", handleSmartDrop);
-  $("modalTally").addEventListener("drop", handleSmartDrop);
 
-  window.addEventListener("dragover", (e) => { e.preventDefault(); });
-  window.addEventListener("drop", (e) => {
-    if (!$("modalTally").hidden && e.dataTransfer?.files?.length) {
-      handleSmartDrop(e);
-    } else {
+  function onDragAccept(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    setDropHighlight(true);
+  }
+
+  [fileInput, dropZone].forEach((el) => {
+    el.addEventListener("dragenter", onDragAccept);
+    el.addEventListener("dragover", onDragAccept);
+    el.addEventListener("dragleave", (e) => {
       e.preventDefault();
+      if (!dropZone.contains(e.relatedTarget)) setDropHighlight(false);
+    });
+    el.addEventListener("drop", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDropHighlight(false);
+      const f = extractDroppedFile(e.dataTransfer);
+      if (f) {
+        processSmartUploadFile(f);
+      } else {
+        showUploadError("Could not read dropped file — please drop an .xls/.xlsx/.csv file from Finder/Explorer or click to browse.");
+      }
+    });
+  });
+
+  $("modalTally").addEventListener("dragover", (e) => {
+    if ($("upPaneFile").hidden) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    setDropHighlight(true);
+  });
+  $("modalTally").addEventListener("dragleave", (e) => {
+    if (e.target === $("modalTally")) setDropHighlight(false);
+  });
+  $("modalTally").addEventListener("drop", (e) => {
+    if ($("modalTally").hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDropHighlight(false);
+    if ($("upPaneFile").hidden) setUploadModalTab("file");
+    const f = extractDroppedFile(e.dataTransfer);
+    if (f) processSmartUploadFile(f);
+  });
+
+  document.addEventListener("dragover", (e) => {
+    if (!$("modalTally").hidden) {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    }
+  });
+  document.addEventListener("drop", (e) => {
+    if (!$("modalTally").hidden) {
+      e.preventDefault();
+      setDropHighlight(false);
+      const f = extractDroppedFile(e.dataTransfer);
+      if (f) {
+        if ($("upPaneFile").hidden) setUploadModalTab("file");
+        processSmartUploadFile(f);
+      }
     }
   });
 
@@ -937,9 +1016,10 @@
   });
 
   $("btnSubmitTally").addEventListener("click", async () => {
-    if (!PARSED_TALLY_DATA) return showToast("Choose an Excel / CSV file first");
+    if (!PARSED_TALLY_DATA) return showUploadError("Drop or choose an Excel / CSV file first.");
     const btn = $("btnSubmitTally");
     if (btn.disabled) return;
+    showUploadError("");
 
     let outRows = PARSED_TALLY_DATA.outward_rows || [];
     let stkRows = PARSED_TALLY_DATA.stock_rows || [];
@@ -953,14 +1033,14 @@
         outRows = [];
       }
     }
-    if (!outRows.length && !stkRows.length) return showToast("No item rows parsed from file");
+    if (!outRows.length && !stkRows.length) return showUploadError("No item rows parsed from file.");
 
     const hasOutward = outRows.length > 0;
     const hasStock = stkRows.length > 0;
     const periodLabel = $("tallyPeriodLabel").value.trim();
     const stockAsOf = $("tallyStockDate").value.trim() || periodLabel;
-    if (hasOutward && !periodLabel) return showToast("Enter a Period / Month Label (e.g. 10-Dec-26)");
-    if (hasStock && !stockAsOf) return showToast("Enter Stock As Of Date (e.g. 19-Dec-26)");
+    if (hasOutward && !periodLabel) return showUploadError("Enter a Period / Month Label (e.g. 24-Dec-26).");
+    if (hasStock && !stockAsOf) return showUploadError("Enter Stock As Of Date (e.g. 24-Dec-26).");
 
     const sendApply = async (confirmFuture = false) => {
       const res = await fetch("/api/tally/apply-combined", {
@@ -978,7 +1058,7 @@
           confirm_future: confirmFuture
         })
       });
-      return { res, json: await res.json() };
+      return { res, json: await safeParseJson(res) };
     };
 
     const origText = btn.textContent;
@@ -992,7 +1072,10 @@
         }
         ({ res, json } = await sendApply(true));
       }
-      if (!res.ok) return showToast(json.error || "Failed to save upload");
+      if (!res.ok) {
+        showUploadError(json.error || `Failed to save upload (HTTP ${res.status})`);
+        return;
+      }
       const reportTitle = (hasOutward && hasStock)
         ? `Updated ${periodLabel} (Outward + Stock)`
         : hasStock
@@ -1001,6 +1084,8 @@
       renderUploadReport($("tallyReportBox"), reportTitle, json);
       showToast("Saved & recalculated dashboard");
       await fetchDashboard();
+    } catch (err) {
+      showUploadError(`Save failed: ${err?.message || "Network timeout or connection error"}`);
     } finally {
       btn.disabled = false;
       btn.textContent = origText;
