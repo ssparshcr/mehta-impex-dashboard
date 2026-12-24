@@ -826,9 +826,9 @@
     LAST_PARSED_SIG = sig;
     LAST_PARSED_TIME = now;
 
-    const extOk = /\.(xlsx|xls|csv|tsv)$/i.test(f.name || "");
+    const extOk = /\.(xlsx|xls|csv|tsv|pdf)$/i.test(f.name || "");
     if (!extOk) {
-      showUploadError("Please select or drop an Excel (.xls, .xlsx) or CSV/TSV file.");
+      showUploadError("Please select or drop an Excel (.xls, .xlsx), CSV/TSV, or PDF file.");
       return;
     }
     showUploadError("");

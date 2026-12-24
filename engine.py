@@ -50,6 +50,10 @@ def _safe_excel_text(val) -> str:
         return "'" + s
     return s
 
+PYTHON_PACKAGES = "/Users/sparshmehta/.gemini/antigravity/scratch/python_packages"
+if os.path.isdir(PYTHON_PACKAGES) and PYTHON_PACKAGES not in sys.path:
+    sys.path.insert(0, PYTHON_PACKAGES)
+
 MONTH_MAP = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
     "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
@@ -742,7 +746,7 @@ def _parse_tally_number(val) -> float | None:
     s = str(val).replace(",", "").strip()
     if not s:
         return None
-    m = re.match(r"^(-?\d+(?:\.\d+)?)\s*(?:[a-zA-Z.%()]+)?$", s)
+    m = re.match(r"^(-?\d+(?:\.\d+)?)\s*(?:[a-zA-Z.%()/\s-]+)?$", s)
     if m:
         return float(m.group(1))
     return None
@@ -802,9 +806,208 @@ def _extract_xml_ss_rows(text: str) -> list[list[str]]:
     return rows
 
 
+def _extract_pdf_rows(content_bytes: bytes) -> list[list]:
+    """
+    Extract structured 2D table rows from Tally Godown/Stock Summary PDFs (1 or multi-page)
+    as well as 2-column Stock Report PDFs ('stock as on 19 dec') using exact pypdf coordinates.
+    """
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(content_bytes))
+    pages_lines: list[tuple[float, list[dict]]] = []
+
+    for page in reader.pages:
+        pw = float(page.mediabox.width or 600.0)
+        frags = []
+
+        def visitor(txt, cm, tm, font_dict, font_size):
+            if not txt or not txt.strip():
+                return
+            t = re.sub(r"\s+", " ", txt).strip()
+            # Apply 2D CTM to text matrix origin
+            px = float(cm[0] * tm[4] + cm[2] * tm[5] + cm[4])
+            py = float(cm[1] * tm[4] + cm[3] * tm[5] + cm[5])
+            scale_x = abs(float(cm[0] * tm[0] + cm[2] * tm[1])) or 1.0
+            eff_fsz = min(28.0, max(4.5, scale_x * float(font_size or 8.0)))
+            w = max(len(t) * eff_fsz * 0.46, 4.0)
+            frags.append({
+                "x": px,
+                "y": py,
+                "w": w,
+                "x_end": px + w,
+                "x_mid": px + w * 0.5,
+                "fsz": eff_fsz,
+                "txt": t,
+            })
+
+        page.extract_text(visitor_text=visitor)
+        if not frags:
+            continue
+
+        # Sort top-to-bottom (descending Y), then left-to-right
+        frags.sort(key=lambda f: (-f["y"], f["x"]))
+        y_lines: list[dict] = []
+        for f in frags:
+            tol = max(2.8, f["fsz"] * 0.35)
+            if y_lines and abs(f["y"] - y_lines[-1]["y"]) <= tol:
+                y_lines[-1]["frags"].append(f)
+            else:
+                y_lines.append({"y": f["y"], "frags": [f]})
+
+        # Merge horizontally adjacent fragments belonging to the same table cell
+        merged_lines: list[dict] = []
+        for ln in y_lines:
+            ln["frags"].sort(key=lambda f: f["x"])
+            cells = []
+            for f in ln["frags"]:
+                if cells:
+                    prev = cells[-1]
+                    gap = f["x"] - prev["x_end"]
+                    gap_thresh = max(5.5, min(prev["fsz"], f["fsz"]) * 0.72)
+                    # Don't merge two independent pure numbers unless unit label
+                    both_nums = (_parse_tally_number(prev["txt"]) is not None) and (_parse_tally_number(f["txt"]) is not None)
+                    if gap <= gap_thresh and not both_nums:
+                        prev["txt"] = f"{prev['txt']} {f['txt']}".strip()
+                        prev["x_end"] = max(prev["x_end"], f["x_end"])
+                        prev["w"] = prev["x_end"] - prev["x"]
+                        prev["x_mid"] = prev["x"] + prev["w"] * 0.5
+                        continue
+                cells.append(dict(f))
+            merged_lines.append({"y": ln["y"], "cells": cells})
+
+        pages_lines.append((pw, merged_lines))
+
+    if not pages_lines:
+        return []
+
+    # Check Mode 1: 2-column parallel Stock Report PDF (left item+qty AND right item+qty on same Y)
+    p0_w, p0_lines = pages_lines[0]
+    max_x_seen = max((c["x_end"] for _, lines in pages_lines for ln in lines for c in ln["cells"]), default=p0_w)
+    eff_w = max(p0_w, max_x_seen)
+    mid_x = eff_w * 0.48
+
+    two_col_hits = 0
+    for ln in p0_lines:
+        left_c = [c for c in ln["cells"] if c["x_mid"] < mid_x]
+        right_c = [c for c in ln["cells"] if c["x_mid"] >= mid_x]
+        has_left = len(left_c) >= 2 and _parse_tally_number(left_c[-1]["txt"]) is not None and _parse_tally_number(left_c[0]["txt"]) is None
+        has_right = len(right_c) >= 2 and _parse_tally_number(right_c[-1]["txt"]) is not None and _parse_tally_number(right_c[0]["txt"]) is None
+        if has_left and has_right:
+            two_col_hits += 1
+
+    if two_col_hits >= 4:
+        out_rows: list[list] = []
+        # Preserve top title/date rows before first data item
+        for ln in p0_lines[:6]:
+            txt_join = " ".join(c["txt"] for c in ln["cells"])
+            if re.search(r"(stock\s+as\s+o[nf]|as\s+o[nf]|\d{1,2}[-/\s]+[a-zA-Z]{3})", txt_join, re.I) and _parse_tally_number(ln["cells"][-1]["txt"]) is None:
+                out_rows.append([txt_join])
+                break
+        out_rows.append(["Particulars", "Closing Stock"])
+        left_rows, right_rows = [], []
+        for pw_i, lines in pages_lines:
+            split_x = max(pw_i, eff_w) * 0.48
+            for ln in lines:
+                lc = [c for c in ln["cells"] if c["x_mid"] < split_x]
+                rc = [c for c in ln["cells"] if c["x_mid"] >= split_x]
+                if len(lc) >= 2 and _parse_tally_number(lc[-1]["txt"]) is not None and _parse_tally_number(lc[0]["txt"]) is None:
+                    left_rows.append([" ".join(c["txt"] for c in lc[:-1]), lc[-1]["txt"]])
+                if len(rc) >= 2 and _parse_tally_number(rc[-1]["txt"]) is not None and _parse_tally_number(rc[0]["txt"]) is None:
+                    right_rows.append([" ".join(c["txt"] for c in rc[:-1]), rc[-1]["txt"]])
+        out_rows.extend(left_rows)
+        out_rows.extend(right_rows)
+        return out_rows
+
+    # Mode 2: Multi-column Tally Godown Summary / Stock Summary / General PDF table
+    # Find header anchor row on page 1
+    leaf_kw = ("quantity", "qty", "alt. units", "(alt", "rate", "value")
+    grp_kw = ("inwards", "outwards", "closing", "opening")
+    part_line_idx = None
+    leaf_line_idx = None
+
+    for idx, ln in enumerate(p0_lines[:30]):
+        row_txt = " ".join(c["txt"].lower() for c in ln["cells"])
+        if part_line_idx is None and any(k in row_txt for k in ("particular", "stock item", "item name", "description")):
+            part_line_idx = idx
+        if any(k in row_txt for k in leaf_kw) and len(ln["cells"]) >= 2:
+            leaf_line_idx = idx
+            if part_line_idx is not None and idx >= part_line_idx:
+                break
+
+    if leaf_line_idx is not None:
+        anchor_cells = p0_lines[leaf_line_idx]["cells"]
+        # Ensure column 0 covers Particulars on the left
+        anchors: list[float] = []
+        first_c_txt = anchor_cells[0]["txt"].lower()
+        if any(k in first_c_txt for k in ("particular", "item", "product", "description")):
+            anchors = [c["x_mid"] for c in anchor_cells]
+        else:
+            anchors = [min((c["x"] for ln in p0_lines[max(0, (part_line_idx or 0)):leaf_line_idx + 1] for c in ln["cells"]), default=30.0) + 40.0]
+            anchors.extend(c["x_mid"] for c in anchor_cells)
+
+        # Dedupe strictly increasing anchors
+        clean_anchors = []
+        for ax in sorted(anchors):
+            if not clean_anchors or ax - clean_anchors[-1] > 8.0:
+                clean_anchors.append(ax)
+        anchors = clean_anchors
+        # Col 0 split boundary sits right before col 1's left space
+        col0_end = (anchors[0] + anchors[1]) * 0.5 if len(anchors) >= 2 else eff_w * 0.4
+        num_anchors = anchors[1:] if len(anchors) >= 2 else []
+
+        def assign_col(cell: dict) -> int:
+            if not num_anchors:
+                return 0
+            # Particulars/group text on far left -> col 0
+            if cell["x"] < col0_end - 18.0 and _parse_tally_number(cell["txt"]) is None:
+                return 0
+            if cell["x_mid"] < col0_end and _parse_tally_number(cell["txt"]) is None:
+                return 0
+            # Pick numeric column anchor closest to cell center / right edge
+            ref_x = cell["x_mid"] if len(cell["txt"]) > 4 else cell["x_end"]
+            best_i = 0
+            best_d = abs(ref_x - anchors[0])
+            for idx_a, ax in enumerate(anchors):
+                d = min(abs(cell["x_mid"] - ax), abs(cell["x_end"] - ax))
+                if idx_a == 0 and _parse_tally_number(cell["txt"]) is not None and len(anchors) > 1:
+                    continue
+                if d < best_d:
+                    best_d = d
+                    best_i = idx_a
+            return best_i
+
+        rows_matrix: list[list] = []
+        n_cols = len(anchors)
+        for p_idx, (_, lines) in enumerate(pages_lines):
+            start_ln = 0
+            if p_idx > 0:
+                # Skip repeated page-top banners & header rows on pages 2..N
+                for idx, ln in enumerate(lines[:25]):
+                    rtxt = " ".join(c["txt"].lower() for c in ln["cells"])
+                    if any(k in rtxt for k in leaf_kw) or "particular" in rtxt or "continued" in rtxt:
+                        start_ln = idx + 1
+            for ln in lines[start_ln:]:
+                rtxt_low = " ".join(c["txt"].lower() for c in ln["cells"]).strip()
+                if p_idx > 0 and ("brought forward" in rtxt_low or "carried over" in rtxt_low or rtxt_low.startswith("page ")):
+                    continue
+                row_arr = [None] * n_cols
+                for c in ln["cells"]:
+                    ci = assign_col(c)
+                    row_arr[ci] = f"{row_arr[ci]} {c['txt']}".strip() if row_arr[ci] else c["txt"]
+                if any(v is not None for v in row_arr):
+                    rows_matrix.append(row_arr)
+        return rows_matrix
+
+    # Generic fallback for simple PDFs without Tally multi-col leaf headers
+    return [[c["txt"] for c in ln["cells"]] for _, lines in pages_lines for ln in lines if ln["cells"]]
+
+
 def _read_raw_rows(filename: str, content_bytes: bytes) -> list[list]:
-    """Read raw tabular rows from .xlsx, zip-.xls, HTML-.xls, XML-.xls, BIFF-.xls, or .csv/.tsv."""
+    """Read raw tabular rows from .xlsx, zip-.xls, HTML-.xls, XML-.xls, BIFF-.xls, .pdf, or .csv/.tsv."""
     lower = (filename or "").lower()
+    if lower.endswith(".pdf") or content_bytes[:5] == b"%PDF-":
+        return _extract_pdf_rows(content_bytes)
+
     if lower.endswith(".csv") or lower.endswith(".tsv"):
         text = content_bytes.decode("utf-8-sig", errors="replace")
         dialect = csv.Sniffer().sniff(text[:2048], delimiters=",\t;") if text.strip() else csv.excel
@@ -921,6 +1124,39 @@ def _extract_date_range_meta(raw_rows: list[list], filename: str = "") -> dict:
                     "raw_date_range": s,
                     "header_warning": warning,
                 }
+    # Single date pattern fallback: 'stock as on 19 dec', 'as on 24-Dec-26', 'as of 10/12/2026'
+    for row in raw_rows[:16]:
+        for cell in row:
+            s = str(cell or "").strip()
+            m_as = re.search(r"(?:as\s+o[nf]|till|up\s*to)\s*[:\-]?\s*(\d{1,2}[-/\s]+[A-Za-z]{3,9}(?:[-/\s]+\d{2,4})?|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})", s, re.I)
+            if m_as:
+                tok = m_as.group(1).strip()
+                dt = _parse_date_token(tok)
+                if dt is None:
+                    # Handle '19 dec' without year -> default to current IST year
+                    m_ny = re.match(r"^(\d{1,2})[-/\s]+([A-Za-z]{3,9})$", tok)
+                    if m_ny:
+                        mon = MONTH_MAP.get(m_ny.group(2)[:3].lower())
+                        if mon:
+                            try:
+                                dt = datetime.date(today_ist.year, mon, int(m_ny.group(1)))
+                            except ValueError:
+                                dt = None
+                    elif re.match(r"^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$", tok):
+                        dt = _extract_date_from_filename(tok)
+                if dt:
+                    fut = dt > today_ist
+                    cap = today_ist if fut else dt
+                    lbl = cap.strftime("%d-%b-%y")
+                    return {
+                        "period_label": lbl,
+                        "days": cap.day if fut else None,
+                        "stock_as_of": lbl,
+                        "future_header_detected": fut,
+                        "raw_date_range": s,
+                        "header_warning": f"Header date '{s}' is in the future vs today {today_ist.strftime('%d-%b-%y')}." if fut else "",
+                    }
+
     if file_date and file_date <= today_ist:
         lbl = file_date.strftime("%d-%b-%y")
         return {
