@@ -792,9 +792,14 @@
     });
   });
 
-  $("tallyFileInput").addEventListener("change", (e) => {
-    const f = e.target.files[0];
+  function processSmartUploadFile(f) {
     if (!f) return;
+    const extOk = /\.(xlsx|xls|csv|tsv)$/i.test(f.name || "");
+    if (!extOk) {
+      showToast("Please drop an Excel (.xls, .xlsx) or CSV/TSV file");
+      return;
+    }
+    $("tallyReportBox").hidden = true;
     $("tallyPreview").innerHTML = `<span class="item-sub">Reading <b>${esc(f.name)}</b>...</span>`;
     const reader = new FileReader();
     reader.onload = async () => {
@@ -854,7 +859,62 @@
       $("tallyPreview").innerHTML = `${warnHtml}<b>${esc(f.name)}</b> parsed:<br/>${summaryLines}`;
     };
     reader.readAsDataURL(f);
+  }
+
+  $("tallyFileInput").addEventListener("change", (e) => {
+    const f = e.target.files[0];
+    if (f) processSmartUploadFile(f);
     e.target.value = "";
+  });
+
+  // Full drag-and-drop support on #tallyDropZone and #modalTally (also prevent browser opening dropped files)
+  const dropZone = $("tallyDropZone");
+  let dragDepth = 0;
+  ["dragenter", "dragover"].forEach((evtName) => {
+    dropZone.addEventListener(evtName, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (evtName === "dragenter") dragDepth++;
+      dropZone.classList.add("dragover");
+    });
+    $("modalTally").addEventListener(evtName, (e) => {
+      if ($("upPaneFile").hidden) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.classList.add("dragover");
+    });
+  });
+
+  dropZone.addEventListener("dragleave", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropZone.classList.remove("dragover");
+  });
+
+  $("modalTally").addEventListener("dragleave", (e) => {
+    if (e.target === $("modalTally")) dropZone.classList.remove("dragover");
+  });
+
+  function handleSmartDrop(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepth = 0;
+    dropZone.classList.remove("dragover");
+    if ($("upPaneFile").hidden) setUploadModalTab("file");
+    const files = e.dataTransfer?.files;
+    if (files && files.length) processSmartUploadFile(files[0]);
+  }
+  dropZone.addEventListener("drop", handleSmartDrop);
+  $("modalTally").addEventListener("drop", handleSmartDrop);
+
+  window.addEventListener("dragover", (e) => { e.preventDefault(); });
+  window.addEventListener("drop", (e) => {
+    if (!$("modalTally").hidden && e.dataTransfer?.files?.length) {
+      handleSmartDrop(e);
+    } else {
+      e.preventDefault();
+    }
   });
 
   $("tallyStockDate").addEventListener("input", () => {
