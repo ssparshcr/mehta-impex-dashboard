@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import html
 import io
 import math
 import os
@@ -118,8 +119,8 @@ def generate_order_pdf(analysis: dict) -> bytes:
             prio = "CRITICAL" if x["status"] == "CRITICAL_LOW" else ("OUT OF STK" if x["status"] == "OUT_OF_STOCK" else "REORDER")
             s1_rows.append([
                 Paragraph(str(x["sr"]), cell_st),
-                Paragraph(x["name"], cell_bold),
-                Paragraph(x["category"], cell_st),
+                Paragraph(html.escape(str(x["name"])), cell_bold),
+                Paragraph(html.escape(str(x["category"])), cell_st),
                 Paragraph(f"{int(x['current_stock']):,}", cell_st),
                 Paragraph(f"{x['avg_1m']:.1f}", cell_st),
                 Paragraph(f"{x['avg_1_5m']:.1f}", cell_st),
@@ -198,8 +199,8 @@ def generate_order_pdf(analysis: dict) -> bytes:
             reason = "Watch (45-65d)" if is_watch else "Fast Mover (A)"
             s2_rows.append([
                 Paragraph(str(x["sr"]), cell_st),
-                Paragraph(x["name"], cell_bold),
-                Paragraph(x["category"], cell_st),
+                Paragraph(html.escape(str(x["name"])), cell_bold),
+                Paragraph(html.escape(str(x["category"])), cell_st),
                 Paragraph(x["abc_class"], cell_bold),
                 Paragraph(f"{int(x['current_stock']):,}", cell_st),
                 Paragraph(f"{int(x['total_outward']):,}", cell_st),
