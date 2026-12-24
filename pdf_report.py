@@ -304,13 +304,14 @@ def generate_current_stock_pdf(analysis: dict) -> bytes:
     page_w, page_h = A4
     margin_x = 14 * mm
     margin_top = 15 * mm
-    margin_bottom = 12 * mm
+    margin_bottom = 11 * mm
+    footer_h = 8 * mm
     title_block_h = 10 * mm
     col_gap = 12 * mm
     col_w = (page_w - 2 * margin_x - col_gap) / 2.0
     qty_w = 16.5 * mm
     name_w = col_w - qty_w
-    avail_h = page_h - margin_top - margin_bottom - title_block_h
+    avail_h = page_h - margin_top - margin_bottom - footer_h - title_block_h
 
     # Auto-calculate row height so BOTH columns strictly fit on 1 single A4 page
     def column_units(cats: list[str]) -> float:
@@ -394,6 +395,31 @@ def generate_current_stock_pdf(analysis: dict) -> bytes:
 
     draw_column(left_cats, margin_x)
     draw_column(right_cats, margin_x + col_w + col_gap)
+
+    # Clean, minimal footer strip: Mehta Impex line + Total Sheets on Hand
+    shown_items = [r for rows in by_cat.values() for r in rows]
+    total_sheets = sum(float(r.get("current_stock", 0) or 0) for r in shown_items)
+    total_sheets_str = f"{int(round(total_sheets)):,}" if abs(total_sheets - round(total_sheets)) < 1e-6 else f"{total_sheets:,.1f}"
+
+    footer_line_y = margin_bottom + 4.8 * mm
+    c.setStrokeColor(colors.HexColor("#cbd5e1"))
+    c.setLineWidth(0.45)
+    c.line(margin_x, footer_line_y, page_w - margin_x, footer_line_y)
+
+    footer_text_y = margin_bottom + 0.8 * mm
+    company_name = (analysis.get("company") or "MEHTA IMPEX").upper()
+    c.setFillColor(colors.HexColor("#334155"))
+    c.setFont("Helvetica-Bold", 7.6)
+    c.drawString(margin_x, footer_text_y, company_name)
+    comp_w = c.stringWidth(company_name, "Helvetica-Bold", 7.6)
+    c.setFillColor(colors.HexColor("#64748b"))
+    c.setFont("Helvetica", 7.2)
+    c.drawString(margin_x + comp_w, footer_text_y, "  —  Current Stock Report (Sheets)")
+
+    right_summary = f"Total Sheets on Hand: {total_sheets_str}  |  {len(shown_items)} Items"
+    c.setFillColor(colors.HexColor("#1e293b"))
+    c.setFont("Helvetica-Bold", 7.6)
+    c.drawRightString(page_w - margin_x, footer_text_y, right_summary)
 
     c.showPage()
     c.save()
