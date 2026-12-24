@@ -1135,12 +1135,65 @@ def parse_tabular_upload(filename: str, content_bytes: bytes, target_type: str =
 
 
 def parse_tally_combined(filename: str, content_bytes: bytes) -> dict:
-    """Parse a combined Tally Godown/Stock Summary file extracting BOTH Outwards & Closing Balance (Alt. Units)."""
+    """
+    Smart all-in-one file parser: automatically detects whether the uploaded file is:
+      - 'combined': Tally Godown Summary with BOTH Outwards & Closing Balance (Alt. Units)
+      - 'stock_only': Closing Balance / Current Stock file only (no Outwards)
+      - 'outward_only': Monthly Outward file only (no Closing Balance)
+      - 'ambiguous': Simple 2-column (Item, Qty) sheet where user selects Stock vs Outward
+    """
     raw_rows = _read_raw_rows(filename, content_bytes)
     date_meta = _extract_date_range_meta(raw_rows, filename=filename)
     outward_rows, out_col = _parse_raw_rows_for_target(raw_rows, target_type="outward")
     stock_rows, stk_col = _parse_raw_rows_for_target(raw_rows, target_type="stock")
+
+    fallback_rows = []
+    fn_low = (filename or "").lower()
+    top_txt = " ".join(str(c or "") for row in raw_rows[:12] for c in row).lower()
+    out_kw = any(k in fn_low or k in top_txt for k in ("outward", "sales", "dispatch", "issued"))
+    stk_kw = any(k in fn_low or k in top_txt for k in ("closing", "current stock", "stock as", "as on", "balance", "stock"))
+
+    is_generic_both = (out_col == "Auto-detected Qty" and stk_col == "Auto-detected Qty")
+    if is_generic_both:
+        if out_kw and not stk_kw:
+            detected_kind = "outward_only"
+            stock_rows, stk_col = [], ""
+        elif stk_kw:
+            detected_kind = "stock_only"
+            outward_rows, out_col = [], ""
+        else:
+            detected_kind = "ambiguous"
+            fallback_rows = list(outward_rows)
+            outward_rows, out_col = [], ""
+            stock_rows, stk_col = [], ""
+    elif outward_rows and stock_rows:
+        # Check if an unlabeled 1-col header caused both targets to pick the same generic Qty column
+        out_explicit = any(k in out_col.lower() for k in ("outward", "sales", "issued", "dispatch"))
+        stk_explicit = any(k in stk_col.lower() for k in ("closing", "stock", "balance"))
+        if out_col == stk_col and not (out_explicit and stk_explicit):
+            if out_explicit or (out_kw and not stk_kw):
+                detected_kind = "outward_only"
+                stock_rows, stk_col = [], ""
+            elif stk_explicit or stk_kw:
+                detected_kind = "stock_only"
+                outward_rows, out_col = [], ""
+            else:
+                detected_kind = "ambiguous"
+                fallback_rows = list(outward_rows)
+                outward_rows, out_col = [], ""
+                stock_rows, stk_col = [], ""
+        else:
+            detected_kind = "combined"
+    elif outward_rows:
+        detected_kind = "outward_only"
+    elif stock_rows:
+        detected_kind = "stock_only"
+    else:
+        detected_kind = "empty"
+
     return {
+        "detected_kind": detected_kind,
+        "fallback_rows": fallback_rows,
         "period_label": date_meta["period_label"],
         "days": date_meta["days"],
         "stock_as_of": date_meta["stock_as_of"],

@@ -53,13 +53,10 @@
         <button class="btn btn-outline" id="btnThemeToggle" title="Switch Light / Dark mode">
           🌙 Dark
         </button>
-        <button class="btn btn-primary" id="btnUploadTally" title="Upload Tally Godown Summary Excel to update BOTH Outward & Current Stock in 1 click">Upload Tally (1-Click)</button>
-        <button class="btn btn-outline" id="btnAddOutward">+ Outward Only</button>
-        <button class="btn btn-secondary" id="btnUpdateStock">Stock Only</button>
-        <button class="btn btn-outline" id="btnAddItem">+ New Item / Size</button>
-        <button class="btn btn-success" id="btnExportExcel">Export Excel</button>
-        <button class="btn btn-outline" id="btnExportStockPdf" title="Download 1-page Current Stock Report PDF with Excel-style green color scale">Stock Report PDF</button>
-        <button class="btn btn-primary" id="btnExportPdf" title="Download 1-2 page Purchase Order & Priority Refill PDF">Order PDF</button>
+        <button class="btn btn-primary" id="btnUploadTally" title="Upload ANY Excel / Tally file — auto-detects Outward, Current Stock, or Combined">Upload File</button>
+        <button class="btn btn-primary" id="btnExportPdf" title="Download What to Order / Priority Refill PDF">What to Order PDF</button>
+        <button class="btn btn-outline" id="btnExportStockPdf" title="Download 1-page Current Stock Report PDF">Stock Report PDF</button>
+        <button class="btn btn-success" id="btnExportExcel" title="Download full Excel workbook">Excel</button>
         <button class="btn btn-admin" id="btnAdminPortal" hidden>Admin Portal</button>
         <span class="user-badge" id="userBadge"></span>
         <button class="btn btn-outline btn-sm" id="btnLogout">Logout</button>
@@ -138,171 +135,121 @@
     </section>
   </div>
 
-  <!-- MODAL: 1-CLICK TALLY GODOWN SUMMARY (OUTWARD + CURRENT STOCK) -->
+  <!-- MODAL: UNIFIED ALL-IN-ONE SMART UPLOAD (AUTO-DETECTS FILE TYPE) -->
   <div class="modal-backdrop" id="modalTally" hidden>
     <div class="modal">
       <div class="modal-header">
-        <h3>1-Click Upload Tally Godown Summary (Outward + Stock)</h3>
+        <h3>Smart Upload (Auto-Detects Stock, Outward, or Tally)</h3>
         <button class="icon-close" data-close="modalTally">&times;</button>
       </div>
       <div class="modal-body">
-        <div class="upload-zone">
-          <label class="upload-label">
-            <input type="file" id="tallyFileInput" accept=".xlsx,.xls,.csv,.tsv" />
-            <span>Choose Tally Godown Summary Excel (.xls / .xlsx) — reads (Alt. Units) Sheets automatically</span>
-          </label>
+        <div class="view-tabs" id="uploadModalTabs" style="margin-bottom:8px">
+          <button type="button" class="view-tab active" data-uptab="file">Upload Excel / CSV</button>
+          <button type="button" class="view-tab" data-uptab="paste">Paste Rows</button>
+          <button type="button" class="view-tab" data-uptab="single">+ Single New Item</button>
         </div>
-        <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr">
-          <div class="form-field">
-            <label>Period / Month Label</label>
-            <input type="text" id="tallyPeriodLabel" placeholder="e.g. 30-Nov-26" />
-          </div>
-          <div class="form-field">
-            <label>Active Days</label>
-            <input type="number" id="tallyDays" placeholder="e.g. 30" min="1" max="31" />
-          </div>
-          <div class="form-field">
-            <label>Stock As Of Date</label>
-            <input type="text" id="tallyStockDate" placeholder="e.g. 30-Nov-26" />
-          </div>
-        </div>
-        <div class="parse-preview" id="tallyPreview"></div>
-        <div class="upload-report" id="tallyReportBox" hidden></div>
-      </div>
-      <div class="modal-footer">
-        <label class="checkbox-pill">
-          <input type="checkbox" id="tallyReplace" checked />
-          Replace partial/existing month
-        </label>
-        <div class="modal-btns">
-          <button class="btn btn-outline" data-close="modalTally">Close</button>
-          <button class="btn btn-primary" id="btnSubmitTally">Save Tally Report &amp; Recalculate</button>
-        </div>
-      </div>
-    </div>
-  </div>
 
-  <!-- MODAL: ADD MONTHLY OUTWARD -->
-  <div class="modal-backdrop" id="modalOutward" hidden>
-    <div class="modal">
-      <div class="modal-header">
-        <h3>Upload / Add Monthly Outward Report</h3>
-        <button class="icon-close" data-close="modalOutward">&times;</button>
-      </div>
-      <div class="modal-body">
-        <div class="form-grid">
-          <div class="form-field">
-            <label>Month / Period Label</label>
-            <input type="text" id="outwardLabel" placeholder="e.g. 30-Nov-26 or Dec-26" />
-          </div>
-          <div class="form-field">
-            <label>Active Days (leave blank for full month)</label>
-            <input type="number" id="outwardDays" placeholder="e.g. 30 or 21" min="1" max="31" />
-          </div>
-        </div>
-        <div class="upload-zone">
-          <label class="upload-label">
-            <input type="file" id="outwardFileInput" accept=".xlsx,.xls,.csv,.tsv" />
-            <span>Choose Outward Excel (.xlsx) or CSV file — auto-adds any new items or new sizes</span>
-          </label>
-        </div>
-        <div class="form-field">
-          <label>Or Paste Rows (<code>Particulars, Outward Qty</code> or copy-paste from Excel)</label>
-          <textarea id="outwardPaste" rows="6" placeholder="10MM CLEAR GLASS (1830X2440), 28&#10;12MM CLEAR GLASS (1830X2440), 64"></textarea>
-        </div>
-        <div class="parse-preview" id="outwardPreview"></div>
-        <div class="upload-report" id="outwardReportBox" hidden></div>
-      </div>
-      <div class="modal-footer">
-        <label class="checkbox-pill">
-          <input type="checkbox" id="outwardReplace" checked />
-          Replace if month exists
-        </label>
-        <div class="modal-btns">
-          <button class="btn btn-outline" data-close="modalOutward">Close</button>
-          <button class="btn btn-primary" id="btnSubmitOutward">Save &amp; Analyze</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: UPDATE CURRENT STOCK -->
-  <div class="modal-backdrop" id="modalStock" hidden>
-    <div class="modal">
-      <div class="modal-header">
-        <h3>Upload / Update Latest Current Stock</h3>
-        <button class="icon-close" data-close="modalStock">&times;</button>
-      </div>
-      <div class="modal-body">
-        <div class="form-grid">
-          <div class="form-field">
-            <label>Stock As Of Date</label>
-            <input type="text" id="stockAsOfInput" placeholder="e.g. 08-DEC-26" />
-          </div>
-          <div class="form-field" style="justify-content:flex-end">
-            <label class="checkbox-pill">
-              <input type="checkbox" id="stockZeroMissing" />
-              Set unlisted items to 0 stock
+        <!-- Tab 1: Smart File Upload -->
+        <div id="upPaneFile">
+          <div class="upload-zone">
+            <label class="upload-label">
+              <input type="file" id="tallyFileInput" accept=".xlsx,.xls,.csv,.tsv" />
+              <span>Choose ANY Excel / CSV — automatically detects Tally Combined, Current Stock Only, or Outward Only</span>
             </label>
           </div>
+          <div id="tallyDetectedBox" hidden style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(37,99,235,0.08);border:1px solid rgba(37,99,235,0.28);font-size:12.5px">
+            <b>Auto-Detected:</b> <span id="tallyDetectedLabel"></span>
+            <span id="tallyAmbiguousChoice" hidden style="margin-left:10px">
+              <label style="margin-right:8px"><input type="radio" name="ambigKind" value="stock_only" checked /> Current Stock</label>
+              <label><input type="radio" name="ambigKind" value="outward_only" /> Monthly Outward</label>
+            </span>
+          </div>
+          <div class="form-grid" id="tallyFieldsGrid" style="grid-template-columns:1fr 1fr 1fr;margin-top:10px">
+            <div class="form-field" id="grpTallyPeriod">
+              <label>Period / Month Label</label>
+              <input type="text" id="tallyPeriodLabel" placeholder="e.g. 10-Dec-26" />
+            </div>
+            <div class="form-field" id="grpTallyDays">
+              <label>Active Days</label>
+              <input type="number" id="tallyDays" placeholder="e.g. 10 or 30" min="1" max="31" />
+            </div>
+            <div class="form-field" id="grpTallyStockDate">
+              <label>Stock As Of Date</label>
+              <input type="text" id="tallyStockDate" placeholder="e.g. 10-Dec-26" />
+            </div>
+          </div>
+          <div class="parse-preview" id="tallyPreview"></div>
+          <div class="upload-report" id="tallyReportBox" hidden></div>
         </div>
-        <div class="upload-zone">
-          <label class="upload-label">
-            <input type="file" id="stockFileInput" accept=".xlsx,.xls,.csv,.tsv" />
-            <span>Choose Closing Stock Excel (.xlsx) or CSV — auto-adds any new items or new sizes</span>
+
+        <!-- Tab 2: Paste Rows -->
+        <div id="upPanePaste" hidden>
+          <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr">
+            <div class="form-field">
+              <label>Upload Type</label>
+              <select id="pasteKind" class="select-full">
+                <option value="stock_only">Current Stock Update</option>
+                <option value="outward_only">Monthly Outward</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Date / Period Label</label>
+              <input type="text" id="pasteLabel" placeholder="e.g. 10-Dec-26" />
+            </div>
+            <div class="form-field" id="grpPasteDays" hidden>
+              <label>Active Days (1–31)</label>
+              <input type="number" id="pasteDays" placeholder="e.g. 10" min="1" max="31" />
+            </div>
+          </div>
+          <div class="form-field" style="margin-top:8px">
+            <label>Paste Rows (<code>Particulars, Qty</code> or copy-paste from Excel)</label>
+            <textarea id="pasteRowsInput" rows="6" placeholder="10MM CLEAR GLASS (1830X2440), 99&#10;4MM PLAIN MIRROR (GGL) (1220x2440), 88"></textarea>
+          </div>
+          <div class="upload-report" id="pasteReportBox" hidden></div>
+        </div>
+
+        <!-- Tab 3: Quick Single New Item -->
+        <div id="upPaneSingle" hidden>
+          <div class="form-field">
+            <label>Particulars (Include Thickness, Type &amp; Size)</label>
+            <input type="text" id="newItemName" placeholder="e.g. 4MM PLAIN MIRROR (GGL) (1220x2440)" />
+          </div>
+          <div class="form-grid" style="margin-top:8px">
+            <div class="form-field">
+              <label>Category (auto-detected if left Auto)</label>
+              <select id="newItemCat" class="select-full">
+                <option value="">Auto-detect from name</option>
+                <option value="Clear">Clear</option>
+                <option value="Mirror">Mirror</option>
+                <option value="Figured">Figured</option>
+                <option value="Reflective">Reflective</option>
+                <option value="Tinted">Tinted</option>
+                <option value="Deco">Deco</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Opening / Current Stock</label>
+              <input type="number" id="newItemStock" value="0" min="0" />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div style="display:flex;gap:10px;flex-wrap:wrap" id="tallyOptionToggles">
+          <label class="checkbox-pill" id="lblTallyReplace">
+            <input type="checkbox" id="tallyReplace" checked />
+            Replace partial/existing month
+          </label>
+          <label class="checkbox-pill" id="lblTallyZeroMissing">
+            <input type="checkbox" id="tallyZeroMissing" checked />
+            Set unlisted items to 0 stock
           </label>
         </div>
-        <div class="form-field">
-          <label>Or Paste Rows (<code>Particulars, Closing Stock</code> or copy-paste from Excel)</label>
-          <textarea id="stockPaste" rows="6" placeholder="10MM CLEAR GLASS (1830X2440), 152&#10;5MM CLEAR MORU (2100X2440), 40"></textarea>
-        </div>
-        <div class="parse-preview" id="stockPreview"></div>
-        <div class="upload-report" id="stockReportBox" hidden></div>
-      </div>
-      <div class="modal-footer">
         <div class="modal-btns">
-          <button class="btn btn-outline" data-close="modalStock">Close</button>
-          <button class="btn btn-primary" id="btnSubmitStock">Save &amp; Recalculate</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: ADD SINGLE NEW ITEM / NEW SIZE -->
-  <div class="modal-backdrop" id="modalNewItem" hidden>
-    <div class="modal" style="max-width:520px">
-      <div class="modal-header">
-        <h3>Add New Stock Item or New Size</h3>
-        <button class="icon-close" data-close="modalNewItem">&times;</button>
-      </div>
-      <div class="modal-body">
-        <div class="form-field">
-          <label>Particulars (Include Thickness, Type &amp; Size)</label>
-          <input type="text" id="newItemName" placeholder="e.g. 8MM CLEAR GLASS (1220X2440)" />
-        </div>
-        <div class="form-grid">
-          <div class="form-field">
-            <label>Category (auto-detected if left Auto)</label>
-            <select id="newItemCat" class="select-full">
-              <option value="">Auto-detect from name</option>
-              <option value="Clear">Clear</option>
-              <option value="Mirror">Mirror</option>
-              <option value="Figured">Figured</option>
-              <option value="Reflective">Reflective</option>
-              <option value="Tinted">Tinted</option>
-              <option value="Deco">Deco</option>
-            </select>
-          </div>
-          <div class="form-field">
-            <label>Opening / Current Stock</label>
-            <input type="number" id="newItemStock" value="0" min="0" />
-          </div>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <div class="modal-btns">
-          <button class="btn btn-outline" data-close="modalNewItem">Cancel</button>
-          <button class="btn btn-primary" id="btnSubmitNewItem">Add Item</button>
+          <button class="btn btn-outline" data-close="modalTally">Close</button>
+          <button class="btn btn-primary" id="btnSubmitTally">Save &amp; Recalculate</button>
+          <button class="btn btn-primary" id="btnSubmitPaste" hidden>Save Pasted Rows</button>
+          <button class="btn btn-primary" id="btnSubmitNewItem" hidden>Add Item</button>
         </div>
       </div>
     </div>

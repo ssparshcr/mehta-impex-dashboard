@@ -6,12 +6,9 @@
   let ACTIVE_VIEW = "all";
   let PINNED_SR = null;
   let EDITING_SR = null;
-  let PARSED_OUTWARD_ROWS = [];
-  let PARSED_OUTWARD_FILE = null;
-  let PARSED_STOCK_ROWS = [];
-  let PARSED_STOCK_FILE = null;
   let PARSED_TALLY_DATA = null;
   let PARSED_TALLY_FILE = null;
+  let EFFECTIVE_KIND = "combined";
   let UPLOADS_LIST = [];
 
   const USER_CATEGORIES = ["Clear", "Mirror", "Figured", "Reflective", "Tinted", "Deco"];
@@ -38,10 +35,7 @@
     const canExport = canPerm("can_export");
     const canDelete = canPerm("can_delete_items");
 
-    $("btnUploadTally").hidden = !canUpload;
-    $("btnAddOutward").hidden = !canUpload;
-    $("btnUpdateStock").hidden = !canUpload;
-    $("btnAddItem").hidden = !canEdit;
+    $("btnUploadTally").hidden = !(canUpload || canEdit);
     $("btnExportExcel").hidden = !canExport;
     $("btnExportStockPdf").hidden = !canExport;
     $("btnExportPdf").hidden = !canExport;
@@ -725,29 +719,6 @@
     return out;
   }
 
-  async function handleFileUpload(file, previewEl, setter, fileSetter, targetType) {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const b64 = reader.result;
-      const res = await fetch("/api/parse-upload", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: file.name, content_base64: b64, target_type: targetType || "auto" })
-      });
-      const json = await res.json();
-      if (json.error) {
-        previewEl.innerHTML = `<span class="neg">${esc(json.error)}</span>`;
-        return;
-      }
-      setter(json.rows || []);
-      if (fileSetter) fileSetter({ filename: file.name, content_base64: b64 });
-      const colInfo = json.detected_column ? ` • Column: <b>${esc(json.detected_column)}</b>` : "";
-      previewEl.innerHTML = `Parsed <b>${json.count}</b> rows from <b>${esc(file.name)}</b>${colInfo}.`;
-    };
-    reader.readAsDataURL(file);
-  }
-
   function renderUploadReport(boxEl, title, json) {
     const r = json.report || {};
     const k = r.kpis || {};
@@ -764,20 +735,67 @@
     `;
   }
 
+  function setUploadModalTab(tabName) {
+    document.querySelectorAll("#uploadModalTabs .view-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.uptab === tabName);
+    });
+    $("upPaneFile").hidden = tabName !== "file";
+    $("upPanePaste").hidden = tabName !== "paste";
+    $("upPaneSingle").hidden = tabName !== "single";
+    $("btnSubmitTally").hidden = tabName !== "file";
+    $("btnSubmitPaste").hidden = tabName !== "paste";
+    $("btnSubmitNewItem").hidden = tabName !== "single";
+    $("tallyOptionToggles").hidden = tabName === "single";
+  }
+
+  document.querySelectorAll("#uploadModalTabs .view-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setUploadModalTab(btn.dataset.uptab));
+  });
+
+  function updateDetectedFieldVisibility(kind) {
+    EFFECTIVE_KIND = kind;
+    const needOut = kind === "combined" || kind === "outward_only";
+    const needStk = kind === "combined" || kind === "stock_only";
+    $("grpTallyPeriod").hidden = !needOut;
+    $("grpTallyDays").hidden = !needOut;
+    $("grpTallyStockDate").hidden = !needStk;
+    $("lblTallyReplace").hidden = !needOut;
+    $("lblTallyZeroMissing").hidden = !needStk;
+  }
+
   $("btnUploadTally").addEventListener("click", () => {
     PARSED_TALLY_DATA = null;
     PARSED_TALLY_FILE = null;
+    EFFECTIVE_KIND = "combined";
     $("tallyPeriodLabel").value = "";
     $("tallyDays").value = "";
     $("tallyStockDate").value = "";
+    $("tallyDetectedBox").hidden = true;
+    $("tallyAmbiguousChoice").hidden = true;
     $("tallyPreview").textContent = "";
     $("tallyReportBox").hidden = true;
+    $("pasteReportBox").hidden = true;
+    $("pasteRowsInput").value = "";
+    $("newItemName").value = "";
+    $("newItemCat").value = "";
+    $("newItemStock").value = "0";
+    updateDetectedFieldVisibility("combined");
+    setUploadModalTab(canPerm("can_upload") ? "file" : "single");
     $("modalTally").hidden = false;
+  });
+
+  document.querySelectorAll('input[name="ambigKind"]').forEach((r) => {
+    r.addEventListener("change", () => {
+      if (PARSED_TALLY_DATA?.detected_kind === "ambiguous") {
+        updateDetectedFieldVisibility(r.value);
+      }
+    });
   });
 
   $("tallyFileInput").addEventListener("change", (e) => {
     const f = e.target.files[0];
     if (!f) return;
+    $("tallyPreview").innerHTML = `<span class="item-sub">Reading <b>${esc(f.name)}</b>...</span>`;
     const reader = new FileReader();
     reader.onload = async () => {
       const b64 = reader.result;
@@ -788,27 +806,52 @@
       });
       const json = await res.json();
       if (!res.ok || json.error) {
-        $("tallyPreview").innerHTML = `<span class="neg">${esc(json.error || "Failed to parse Tally file")}</span>`;
+        $("tallyPreview").innerHTML = `<span class="neg">${esc(json.error || "Failed to parse uploaded file")}</span>`;
         return;
       }
       PARSED_TALLY_DATA = json;
       PARSED_TALLY_FILE = { filename: f.name, content_base64: b64 };
-      const hasOutward = (json.outward_rows || []).length > 0;
-      $("tallyPeriodLabel").value = hasOutward ? (json.period_label || "") : "";
-      $("tallyDays").value = (hasOutward && json.days) ? json.days : "";
-      if (json.stock_as_of) $("tallyStockDate").value = json.stock_as_of;
+      const dkind = json.detected_kind || ((json.outward_rows?.length && json.stock_rows?.length) ? "combined" : json.stock_rows?.length ? "stock_only" : json.outward_rows?.length ? "outward_only" : "empty");
+
+      const kindLabels = {
+        combined: "Combined Tally Summary (Outward + Current Stock)",
+        stock_only: "Current Stock Update Only (outward periods unchanged)",
+        outward_only: "Monthly Outward Report Only",
+        ambiguous: "2-Column List — please confirm whether these quantities are Current Stock or Outward:",
+        empty: "Could not find Particulars + Qty columns in this file"
+      };
+      $("tallyDetectedBox").hidden = false;
+      $("tallyDetectedLabel").textContent = kindLabels[dkind] || dkind;
+      $("tallyAmbiguousChoice").hidden = dkind !== "ambiguous";
+
+      if (dkind === "ambiguous") {
+        const sel = document.querySelector('input[name="ambigKind"]:checked')?.value || "stock_only";
+        updateDetectedFieldVisibility(sel);
+      } else {
+        updateDetectedFieldVisibility(dkind === "empty" ? "combined" : dkind);
+      }
+
+      const hasOut = dkind === "combined" || dkind === "outward_only";
+      $("tallyPeriodLabel").value = hasOut ? (json.period_label || "") : "";
+      $("tallyDays").value = (hasOut && json.days) ? json.days : "";
+      $("tallyStockDate").value = json.stock_as_of || DATA?.stock_as_of || "";
+
       const warnHtml = json.future_header_detected
         ? `<div style="margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.5);color:var(--amber);font-size:12px"><b>Date Check:</b> ${esc(json.header_warning || "Tally header contained a future date.")}</div>`
         : "";
-      const outLine = hasOutward
-        ? `• Outward (${esc(json.outward_col || "Alt. Units")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${json.outward_rows.length}</b> items`
-        : `• Outward: <span style="color:var(--amber)">Not present in file — existing outward kept till ${esc(DATA?.outward_updated_till || "latest")}</span>`;
-      $("tallyPreview").innerHTML = `
-        ${warnHtml}
-        <b>${esc(f.name)}</b> parsed:<br/>
-        ${outLine}<br/>
-        • Closing Stock (${esc(json.stock_col || "Alt. Units")}): <b>${fmt(json.total_stock_sheets)}</b> sheets across <b>${(json.stock_rows || []).length}</b> items
-      `;
+      let summaryLines = "";
+      if (dkind === "combined") {
+        summaryLines = `• Outward (${esc(json.outward_col || "Alt. Units")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${json.outward_rows.length}</b> items<br/>• Closing Stock (${esc(json.stock_col || "Alt. Units")}): <b>${fmt(json.total_stock_sheets)}</b> sheets across <b>${json.stock_rows.length}</b> items`;
+      } else if (dkind === "stock_only") {
+        summaryLines = `• Closing Stock (${esc(json.stock_col || "Qty")}): <b>${fmt(json.total_stock_sheets)}</b> sheets across <b>${json.stock_rows.length}</b> items`;
+      } else if (dkind === "outward_only") {
+        summaryLines = `• Outward (${esc(json.outward_col || "Qty")}): <b>${fmt(json.total_outward_sheets)}</b> sheets across <b>${json.outward_rows.length}</b> items`;
+      } else if (dkind === "ambiguous") {
+        summaryLines = `• Detected <b>${(json.fallback_rows || []).length}</b> items (total <b>${fmt((json.fallback_rows || []).reduce((a, b) => a + (b.qty || 0), 0))}</b> sheets)`;
+      } else {
+        summaryLines = `<span class="neg">No valid item rows found. Check column headings or use Paste Rows.</span>`;
+      }
+      $("tallyPreview").innerHTML = `${warnHtml}<b>${esc(f.name)}</b> parsed:<br/>${summaryLines}`;
     };
     reader.readAsDataURL(f);
     e.target.value = "";
@@ -817,7 +860,7 @@
   $("tallyStockDate").addEventListener("input", () => {
     const val = $("tallyStockDate").value.trim();
     const m = val.match(/^(\d{1,2})[-/\s]+[A-Za-z]{3,9}[-/\s]+\d{2,4}$/);
-    if (m && (PARSED_TALLY_DATA?.outward_rows || []).length > 0) {
+    if (m && EFFECTIVE_KIND === "combined") {
       $("tallyPeriodLabel").value = val;
       const d = parseInt(m[1], 10);
       if (d >= 1 && d <= 31) $("tallyDays").value = String(d);
@@ -834,28 +877,44 @@
   });
 
   $("btnSubmitTally").addEventListener("click", async () => {
-    if (!PARSED_TALLY_DATA) return showToast("Choose a Tally Excel file first");
+    if (!PARSED_TALLY_DATA) return showToast("Choose an Excel / CSV file first");
     const btn = $("btnSubmitTally");
     if (btn.disabled) return;
-    const hasOutward = (PARSED_TALLY_DATA.outward_rows || []).length > 0;
+
+    let outRows = PARSED_TALLY_DATA.outward_rows || [];
+    let stkRows = PARSED_TALLY_DATA.stock_rows || [];
+    if (PARSED_TALLY_DATA.detected_kind === "ambiguous") {
+      const chosen = document.querySelector('input[name="ambigKind"]:checked')?.value || "stock_only";
+      if (chosen === "outward_only") {
+        outRows = PARSED_TALLY_DATA.fallback_rows || [];
+        stkRows = [];
+      } else {
+        stkRows = PARSED_TALLY_DATA.fallback_rows || [];
+        outRows = [];
+      }
+    }
+    if (!outRows.length && !stkRows.length) return showToast("No item rows parsed from file");
+
+    const hasOutward = outRows.length > 0;
+    const hasStock = stkRows.length > 0;
     const periodLabel = $("tallyPeriodLabel").value.trim();
     const stockAsOf = $("tallyStockDate").value.trim() || periodLabel;
     if (hasOutward && !periodLabel) return showToast("Enter a Period / Month Label (e.g. 10-Dec-26)");
-    if (!hasOutward && !stockAsOf) return showToast("Enter Closing Stock Date (e.g. 10-Dec-26)");
+    if (hasStock && !stockAsOf) return showToast("Enter Stock As Of Date (e.g. 19-Dec-26)");
 
     const sendApply = async (confirmFuture = false) => {
       const res = await fetch("/api/tally/apply-combined", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          period_label: periodLabel,
-          days: $("tallyDays").value || null,
-          stock_as_of: stockAsOf,
-          outward_rows: PARSED_TALLY_DATA.outward_rows || [],
-          stock_rows: PARSED_TALLY_DATA.stock_rows || [],
+          period_label: hasOutward ? periodLabel : "",
+          days: hasOutward ? ($("tallyDays").value || null) : null,
+          stock_as_of: hasStock ? stockAsOf : "",
+          outward_rows: outRows,
+          stock_rows: stkRows,
           uploaded_file: PARSED_TALLY_FILE,
           replace_existing: $("tallyReplace").checked,
-          zero_missing: true,
+          zero_missing: hasStock ? $("tallyZeroMissing").checked : false,
           confirm_future: confirmFuture
         })
       });
@@ -873,12 +932,14 @@
         }
         ({ res, json } = await sendApply(true));
       }
-      if (!res.ok) return showToast(json.error || "Failed to apply Tally report");
-      const reportTitle = hasOutward
+      if (!res.ok) return showToast(json.error || "Failed to save upload");
+      const reportTitle = (hasOutward && hasStock)
         ? `Updated ${periodLabel} (Outward + Stock)`
-        : `Updated Current Stock (${stockAsOf}) • Outward kept till ${DATA?.outward_updated_till || "latest"}`;
+        : hasStock
+          ? `Updated Current Stock (${stockAsOf}) • Outward kept till ${DATA?.outward_updated_till || "latest"}`
+          : `Saved Outward (${periodLabel})`;
       renderUploadReport($("tallyReportBox"), reportTitle, json);
-      showToast(hasOutward ? `Tally ${periodLabel} saved & recalculated` : `Current Stock (${stockAsOf}) saved & recalculated`);
+      showToast("Saved & recalculated dashboard");
       await fetchDashboard();
     } finally {
       btn.disabled = false;
@@ -886,102 +947,36 @@
     }
   });
 
-  $("btnAddOutward").addEventListener("click", () => {
-    PARSED_OUTWARD_ROWS = [];
-    PARSED_OUTWARD_FILE = null;
-    $("outwardPreview").textContent = "";
-    $("outwardPaste").value = "";
-    $("outwardReportBox").hidden = true;
-    $("modalOutward").hidden = false;
+  $("pasteKind").addEventListener("change", () => {
+    $("grpPasteDays").hidden = $("pasteKind").value !== "outward_only";
   });
 
-  $("btnUpdateStock").addEventListener("click", () => {
-    PARSED_STOCK_ROWS = [];
-    PARSED_STOCK_FILE = null;
-    $("stockPreview").textContent = "";
-    $("stockPaste").value = "";
-    $("stockReportBox").hidden = true;
-    $("stockAsOfInput").value = DATA?.stock_as_of || "";
-    $("modalStock").hidden = false;
-  });
-
-  $("btnAddItem").addEventListener("click", () => {
-    $("newItemName").value = "";
-    $("newItemCat").value = "";
-    $("newItemStock").value = "0";
-    $("modalNewItem").hidden = false;
-  });
-
-  $("outwardFileInput").addEventListener("change", (e) => {
-    const f = e.target.files[0];
-    handleFileUpload(f, $("outwardPreview"), (r) => { PARSED_OUTWARD_ROWS = r; }, (fo) => { PARSED_OUTWARD_FILE = fo; }, "outward");
-    e.target.value = "";
-  });
-  $("stockFileInput").addEventListener("change", (e) => {
-    const f = e.target.files[0];
-    handleFileUpload(f, $("stockPreview"), (r) => { PARSED_STOCK_ROWS = r; }, (fo) => { PARSED_STOCK_FILE = fo; }, "stock");
-    e.target.value = "";
-  });
-
-  $("btnSubmitOutward").addEventListener("click", async () => {
-    const btn = $("btnSubmitOutward");
+  $("btnSubmitPaste").addEventListener("click", async () => {
+    const btn = $("btnSubmitPaste");
     if (btn.disabled) return;
-    const label = $("outwardLabel").value.trim();
-    if (!label) return showToast("Enter a Month / Period label");
-    const entries = PARSED_OUTWARD_ROWS.length ? PARSED_OUTWARD_ROWS : parsePastedText($("outwardPaste").value);
-    if (!entries.length) return showToast("Upload a file or paste outward rows first");
+    const kind = $("pasteKind").value;
+    const label = $("pasteLabel").value.trim();
+    const entries = parsePastedText($("pasteRowsInput").value);
+    if (!entries.length) return showToast("Paste valid rows first (Item Name, Qty)");
+    if (!label) return showToast("Enter a Date / Period Label");
 
     const origText = btn.textContent;
     btn.disabled = true;
     btn.textContent = "Saving...";
     try {
-      const res = await fetch("/api/outward/add", {
+      const endpoint = kind === "outward_only" ? "/api/outward/add" : "/api/stock/update";
+      const payload = kind === "outward_only"
+        ? { period_label: label, days: $("pasteDays").value || null, entries, replace_existing: $("tallyReplace").checked }
+        : { stock_as_of: label, entries, zero_missing: $("tallyZeroMissing").checked };
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          period_label: label,
-          days: $("outwardDays").value || null,
-          entries,
-          uploaded_file: PARSED_OUTWARD_ROWS.length ? PARSED_OUTWARD_FILE : null,
-          replace_existing: $("outwardReplace").checked
-        })
+        body: JSON.stringify(payload)
       });
       const json = await res.json();
       if (!res.ok) return showToast(json.error || "Failed to save");
-      renderUploadReport($("outwardReportBox"), `Saved ${label}`, json);
-      showToast(`Saved ${label} & recalculated`);
-      await fetchDashboard();
-    } finally {
-      btn.disabled = false;
-      btn.textContent = origText;
-    }
-  });
-
-  $("btnSubmitStock").addEventListener("click", async () => {
-    const btn = $("btnSubmitStock");
-    if (btn.disabled) return;
-    const asOf = $("stockAsOfInput").value.trim();
-    const entries = PARSED_STOCK_ROWS.length ? PARSED_STOCK_ROWS : parsePastedText($("stockPaste").value);
-    if (!entries.length) return showToast("Upload a file or paste stock rows first");
-
-    const origText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Updating...";
-    try {
-      const res = await fetch("/api/stock/update", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          stock_as_of: asOf,
-          entries,
-          uploaded_file: PARSED_STOCK_ROWS.length ? PARSED_STOCK_FILE : null,
-          zero_missing: $("stockZeroMissing").checked
-        })
-      });
-      const json = await res.json();
-      if (!res.ok) return showToast(json.error || "Failed to update");
-      renderUploadReport($("stockReportBox"), `Updated Stock (${json.stock_as_of})`, json);
-      showToast(`Updated stock & recalculated`);
+      renderUploadReport($("pasteReportBox"), kind === "outward_only" ? `Saved Outward (${label})` : `Updated Stock (${json.stock_as_of})`, json);
+      showToast("Pasted data saved & recalculated");
       await fetchDashboard();
     } finally {
       btn.disabled = false;
@@ -1003,7 +998,7 @@
     });
     const json = await res.json();
     if (!res.ok) return showToast(json.error || "Failed");
-    $("modalNewItem").hidden = true;
+    $("modalTally").hidden = true;
     PINNED_SR = json.sr;
     showToast("New item/size added");
     await fetchDashboard();

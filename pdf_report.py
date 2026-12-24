@@ -318,31 +318,31 @@ def generate_current_stock_pdf(analysis: dict) -> bytes:
         total = 0.0
         non_empty = [c for c in cats if by_cat.get(c)]
         for idx, c in enumerate(non_empty):
-            total += 1.25  # category header row
+            total += 1.65  # prominent bold category topic header row
             total += len(by_cat[c])
             if idx < len(non_empty) - 1:
-                total += 1.55  # clean breathing gap between sections
+                total += 1.75  # clean breathing gap between category sections
         return total
 
     max_units = max(column_units(left_cats), column_units(right_cats), 1.0)
-    row_h = min(4.55 * mm, max(3.0 * mm, avail_h / max_units))
-    font_sz = min(7.1, max(5.2, row_h / mm * 1.55))
-    hdr_sz = min(7.4, max(5.6, font_sz + 0.3))
-    cat_gap = row_h * 1.55
-    hdr_h = row_h * 1.25
+    row_h = min(4.35 * mm, max(3.0 * mm, avail_h / max_units))
+    font_sz = min(6.95, max(5.2, row_h / mm * 1.58))
+    hdr_sz = min(10.5, max(8.6, font_sz + 3.2))
+    cat_gap = row_h * 1.75
+    hdr_h = row_h * 1.65
 
     buf = io.BytesIO()
     c = pdf_canvas.Canvas(buf, pagesize=A4)
     c.setTitle(f"Current Stock Report — {date_label}")
 
     # Title: 'stock as on <date>'
-    c.setFillColor(colors.HexColor("#111827"))
-    c.setFont("Helvetica", 9.0)
-    c.drawString(margin_x, page_h - margin_top - 4 * mm, f"stock as on {date_label}")
+    c.setFillColor(colors.HexColor("#0f172a"))
+    c.setFont("Helvetica-Bold", 10.0)
+    c.drawString(margin_x, page_h - margin_top - 4 * mm, f"Stock as on {date_label}")
 
     grid_line = colors.HexColor("#e5e7eb")
     text_dark = colors.HexColor("#111827")
-    cat_hdr_color = colors.HexColor("#111827")
+    cat_hdr_color = colors.HexColor("#0f172a")
 
     def draw_column(cats: list[str], x_start: float) -> None:
         y = page_h - margin_top - title_block_h
@@ -351,13 +351,13 @@ def generate_current_stock_pdf(analysis: dict) -> bytes:
             rows = by_cat[cat]
             max_qty = max((float(r.get("current_stock", 0) or 0) for r in rows), default=0.0)
 
-            # Lowercase category title matching user's PDF ('clear', 'tinted', 'figured', 'mirror', 'reflective', 'deco')
+            # Prominent bold category topic title ('Clear', 'Tinted', 'Figured', 'Mirror', 'Reflective', 'Deco')
             c.setFillColor(cat_hdr_color)
             c.setFont("Helvetica-Bold", hdr_sz)
-            c.drawString(x_start + 1.0, y - hdr_h + 2.2, cat.lower())
-            # Subtle bottom rule under category header
-            c.setStrokeColor(colors.HexColor("#cbd5e1"))
-            c.setLineWidth(0.45)
+            c.drawString(x_start + 1.0, y - hdr_h + 2.8, cat)
+            # Crisp dark accent underline under category topic header
+            c.setStrokeColor(colors.HexColor("#475569"))
+            c.setLineWidth(0.75)
             c.line(x_start, y - hdr_h, x_start + col_w, y - hdr_h)
             y -= hdr_h
 
