@@ -4,7 +4,8 @@
   let CRM_TAB = "customers"; // "customers" | "non_customers" | "log"
   let CITY_FILTER = "ALL"; // "ALL" | "VADODARA" | "OUTSIDE"
   let AREA_FILTER = "ALL";
-  let CALL_FILTER = "ALL"; // "ALL" | "to_call_now" | "due_callback" | "today_missed" | "today_picked" | "snoozed" | "regular" | "never_called"
+  let CALL_FILTER = "ALL"; // "ALL" | "to_call_now" | "due_callback" | "today_missed" | "today_picked" | "let_know" | "snoozed" | "regular" | "never_called"
+  let REGULAR_FILTER = "ALL"; // "ALL" | "ONLY"
   let NON_TYPE_FILTER = "ALL";
   let LOG_FILTER = "TODAY"; // "TODAY" | "ALL"
   let EDITING_CONTACT = null; // { kind, id }
@@ -175,9 +176,9 @@
         <div class="count-sub">Moved to bottom of queue</div>
       </div>
       <div class="count-card purple" data-crmkpi="snoozed">
-        <div class="count-label">Snoozed / Ordered / Regular</div>
-        <div class="count-val">${k.snoozed_count || 0} <span style="font-size:12px;color:var(--muted)">snoozed</span></div>
-        <div class="count-sub">${k.regular_count || 0} Regular customers (rare calls)</div>
+        <div class="count-label">Regular &amp; Will Let Us Know</div>
+        <div class="count-val">${k.regular_count || 0} <span style="font-size:12px;color:var(--muted)">regular</span></div>
+        <div class="count-sub">${k.let_know_count || 0} Will Let Us Know • ${k.snoozed_count || 0} Snoozed</div>
       </div>
     `;
 
@@ -203,7 +204,11 @@
     areaSel.value = sortedAreas.some(([ar]) => ar === prevArea) ? prevArea : "ALL";
     AREA_FILTER = areaSel.value;
 
-    // Individual city pills: All Cities, Vadodara, Anand, Bharuch/Ankleshwar, Halol, Nadiad, Ahmedabad, etc. (no "Other Cities")
+    // Individual city pills + Regular Only pill right beside them
+    const regInCity = (CRM.customers || []).filter((c) => {
+      const city = (c.city || "OTHER").toUpperCase();
+      return c.is_regular && (CITY_FILTER === "ALL" || city === CITY_FILTER);
+    }).length;
     const otherCities = (CRM.cities || []).filter((c) => c.city !== "VADODARA");
     const chipItems = [
       { key: "ALL", lbl: `All Cities (${k.total_customers || 0})` },
@@ -212,7 +217,8 @@
     ];
     $("crmCityChips").innerHTML = chipItems.map((ch) =>
       `<button type="button" class="cat-pill ${CITY_FILTER === ch.key ? "active" : ""}" data-citychip="${esc(ch.key)}">${esc(ch.lbl)}</button>`
-    ).join("");
+    ).join("") +
+      `<button type="button" class="cat-pill reg-pill ${REGULAR_FILTER === "ONLY" ? "active" : ""}" data-regchip="1" title="Show only Regular customers in this city">⭐ Regular Only (${regInCity})</button>`;
   }
 
   function filteredCustomers() {
@@ -222,11 +228,13 @@
       const area = (c.area || "UNSPECIFIED").toUpperCase();
       if (CITY_FILTER !== "ALL" && city !== CITY_FILTER) return false;
       if (AREA_FILTER !== "ALL" && area !== AREA_FILTER) return false;
+      if (REGULAR_FILTER === "ONLY" && !c.is_regular) return false;
 
       if (CALL_FILTER === "to_call_now" && !["due_callback", "missed_today", "to_call", "regular_due"].includes(c.queue_bucket)) return false;
       if (CALL_FILTER === "due_callback" && !c.is_due_callback) return false;
       if (CALL_FILTER === "today_missed" && c.today_status !== "today_missed") return false;
       if (CALL_FILTER === "today_picked" && c.today_status !== "today_picked") return false;
+      if (CALL_FILTER === "let_know" && !c.let_us_know) return false;
       if (CALL_FILTER === "snoozed" && !c.is_snoozed) return false;
       if (CALL_FILTER === "regular" && !c.is_regular) return false;
       if (CALL_FILTER === "never_called" && c.today_status !== "not_called") return false;
@@ -283,8 +291,10 @@
     else if (rec.today_status === "today_missed") cardTone = "card-missed";
     else if (rec.today_status === "today_picked") cardTone = "card-picked";
     else if (rec.is_snoozed) cardTone = "card-snoozed";
+    else if (rec.is_regular) cardTone = "card-regular";
 
     const regBadge = rec.is_regular ? `<span class="grade-pill gp-reg">⭐ Regular</span>` : "";
+    const lkBadge = rec.let_us_know ? `<span class="grade-pill gp-lk">💬 Will Let Us Know</span>` : "";
     const remarkLine = rec.latest_remark
       ? `<div class="crm-latest-line"><b>Remark:</b> ${esc(rec.latest_remark)}</div>`
       : "";
@@ -297,6 +307,7 @@
             ${subName ? `<span class="crm-contact-sub">(${esc(subName)})</span>` : ""}
             <span class="crm-contact-sub">📍 ${esc(locTxt)}</span>
             ${regBadge}
+            ${lkBadge}
           </div>
           <div>${callBadgeHtml(rec)}</div>
         </div>
@@ -315,7 +326,8 @@
           />
           <button type="button" class="btn btn-xs crm-choice" data-pick-action="picked" title="Select Picked Up (click Done / Save to confirm)">✅ Picked</button>
           <button type="button" class="btn btn-xs crm-choice" data-pick-action="missed" title="Select Didn't Pick Up (click Done / Save to confirm)">📵 Missed</button>
-          <button type="button" class="btn btn-xs crm-choice" data-pick-action="ordered" title="Select Ordered Recently +14d (click Done / Save to confirm)">📦 Ordered (+14d)</button>
+          <button type="button" class="btn btn-xs crm-choice" data-pick-action="ordered" title="Already Ordered — resurfaces in 14 days for one more call (click Done / Save)">📦 Already Ordered (+14d)</button>
+          <button type="button" class="btn btn-xs crm-choice" data-pick-action="let_know" title="Customer said Will Let Us Know if required (click Done / Save)">💬 Will Let Us Know</button>
           <button type="button" class="btn btn-xs crm-choice" data-pick-action="snooze:5" title="Select Call after 5 days">+5d</button>
           <button type="button" class="btn btn-xs crm-choice" data-pick-action="snooze:7" title="Select Call next week (+7 days)">+7d</button>
           <span class="snooze-inline">
@@ -417,10 +429,12 @@
           <td>${ev.status === "picked"
             ? `<span class="call-badge cb-picked">✅ Picked Up</span>`
             : ev.status === "ordered"
-              ? `<span class="call-badge cb-picked">📦 Ordered Recently</span>`
-              : ev.status === "snooze"
-                ? `<span class="call-badge cb-earlier">⏰ Scheduled Later</span>`
-                : `<span class="call-badge cb-missed">📵 Didn't Pick Up</span>`}</td>
+              ? `<span class="call-badge cb-picked">📦 Already Ordered</span>`
+              : ev.status === "let_know"
+                ? `<span class="call-badge cb-earlier">💬 Will Let Us Know</span>`
+                : ev.status === "snooze"
+                  ? `<span class="call-badge cb-earlier">⏰ Scheduled Later</span>`
+                  : `<span class="call-badge cb-missed">📵 Didn't Pick Up</span>`}</td>
           <td>${esc(ev.remark || "-")}</td>
         </tr>
       `).join("") : `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--muted)">No calls logged yet for this filter.</td></tr>`;
@@ -455,7 +469,10 @@
       status = act;
     } else if (act === "ordered") {
       status = "ordered";
-      snoozeDays = 14;
+      snoozeDays = customDays >= 1 ? customDays : 14;
+    } else if (act === "let_know") {
+      status = "let_know";
+      snoozeDays = customDays >= 1 ? customDays : 7;
     } else if (act.startsWith("snooze:")) {
       status = "snooze";
       const d = act === "snooze:custom" ? customDays : Number(act.split(":")[1]);
@@ -493,7 +510,8 @@
         return;
       }
       await loadCustomers(true);
-      if (status === "ordered") toast(`Saved: Ordered Recently (+${snoozeDays}d)`);
+      if (status === "ordered") toast(`Saved: Already Ordered (+${snoozeDays}d)`);
+      else if (status === "let_know") toast(`Saved: Will Let Us Know (+${snoozeDays}d)`);
       else if (status === "snooze") toast(`Saved: Call after ${snoozeDays} days`);
       else if (status === "picked") toast("Saved: Picked Up");
       else if (status === "missed") toast("Saved: Didn't Pick Up");
@@ -602,6 +620,13 @@
     });
 
     $("crmCityChips").addEventListener("click", (e) => {
+      const regChip = e.target.closest("[data-regchip]");
+      if (regChip) {
+        REGULAR_FILTER = REGULAR_FILTER === "ONLY" ? "ALL" : "ONLY";
+        populateCityAndAreaFilters();
+        renderCrmContent();
+        return;
+      }
       const btn = e.target.closest("[data-citychip]");
       if (!btn) return;
       CITY_FILTER = btn.dataset.citychip;

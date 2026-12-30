@@ -823,7 +823,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "picked": "Picked Up",
                     "missed": "Didn't Pick Up",
                     "snooze": "Scheduled Callback",
-                    "ordered": "Ordered Recently",
+                    "ordered": "Already Ordered",
+                    "let_know": "Will Let Us Know",
                     "note": "Note",
                 }
                 status_txt = status_map.get(status_val, status_val)
