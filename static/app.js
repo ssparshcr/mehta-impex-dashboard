@@ -143,8 +143,10 @@
     if (!DATA) return;
     const k = DATA.kpis;
     const outwardTill = DATA.outward_updated_till || (DATA.periods?.length ? DATA.periods[DATA.periods.length - 1].label : "Latest");
+    const stockSubtitle = `Current Stock: ${DATA.stock_as_of || "Latest"} • Inward/Outward till: ${outwardTill} (${DATA.periods.length} Periods, ${DATA.total_equiv_months} mo) • ${k.total_skus} SKUs • ${k.multi_size_family_count || 0} Multi-Size Families`;
+    $("metaSubtitle").dataset.stockSubtitle = stockSubtitle;
     if (!$("stockWorkspace").hidden) {
-      $("metaSubtitle").textContent = `Current Stock: ${DATA.stock_as_of || "Latest"} • Inward/Outward till: ${outwardTill} (${DATA.periods.length} Periods, ${DATA.total_equiv_months} mo) • ${k.total_skus} SKUs • ${k.multi_size_family_count || 0} Multi-Size Families`;
+      $("metaSubtitle").textContent = stockSubtitle;
     }
     $("badgeUploads").textContent = DATA.uploads_count ?? UPLOADS_LIST.length ?? 0;
 

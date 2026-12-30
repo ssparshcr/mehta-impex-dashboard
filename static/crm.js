@@ -115,6 +115,8 @@
       startPoll();
     } else {
       stopPoll();
+      const stockSub = $("metaSubtitle")?.dataset?.stockSubtitle;
+      if (stockSub) $("metaSubtitle").textContent = stockSub;
     }
   }
 
