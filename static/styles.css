@@ -741,8 +741,8 @@ body {
   gap: 3px;
 }
 .snooze-days-input {
-  width: 44px;
-  padding: 5px 5px;
+  width: 58px;
+  padding: 5px 6px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -755,22 +755,47 @@ body {
   font-size: 11.5px;
   border-radius: 6px;
 }
-.btn-ordered {
-  background: #4f46e5;
-  color: #fff;
-  border: none;
-  padding: 6px 9px;
-  border-radius: 6px;
-  font-size: 11.5px;
+.crm-choice {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-weight: 600;
+  cursor: pointer;
+}
+.crm-choice:hover { border-color: var(--primary); }
+.crm-choice.selected[data-pick-action="picked"] {
+  background: #16a34a; color: #fff; border-color: #16a34a;
+}
+.crm-choice.selected[data-pick-action="missed"] {
+  background: #d97706; color: #fff; border-color: #d97706;
+}
+.crm-choice.selected[data-pick-action="ordered"] {
+  background: #4f46e5; color: #fff; border-color: #4f46e5;
+}
+.crm-choice.selected[data-pick-action^="snooze"] {
+  background: var(--primary); color: #fff; border-color: var(--primary);
+}
+.crm-choice.selected[data-pick-regular] {
+  background: rgba(124, 58, 237, 0.22);
+  color: var(--purple);
+  border-color: var(--purple);
+}
+.crm-card.has-draft {
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35);
+}
+.btn-save-done {
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
   font-weight: 700;
   cursor: pointer;
 }
-.btn-ordered:hover { background: #4338ca; }
-.btn-reg-active {
-  background: rgba(124, 58, 237, 0.16);
-  color: var(--purple);
-  border-color: rgba(124, 58, 237, 0.45);
+.btn-save-done.ready {
+  background: #2563eb;
+  color: #fff;
+  border-color: #2563eb;
 }
+.btn-save-done.ready:hover { background: #1d4ed8; }
 
 .call-badge {
   display: inline-flex;

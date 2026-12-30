@@ -509,6 +509,7 @@ def log_contact_call(
     caller_username: str,
     follow_up_date: str = "",
     snooze_days: int | None = None,
+    is_regular: bool | None = None,
 ) -> dict:
     """Record Picked Up / Didn't Pick Up / Snooze / Ordered Recently with IST timestamp and caller username."""
     pool = store.get("customers", []) if kind == "customer" else store.get("non_customers", [])
@@ -525,10 +526,14 @@ def log_contact_call(
     disp = format_ist_display(now_dt)
     clean_rem = clean_str(remark)
 
-    target["last_called_at"] = ts_iso
-    target["last_called_date"] = date_str
-    target["last_called_display"] = disp
-    target["last_called_by"] = caller_username
+    if is_regular is not None and kind == "customer":
+        target["is_regular"] = bool(is_regular)
+
+    if status != "note" or clean_rem:
+        target["last_called_at"] = ts_iso
+        target["last_called_date"] = date_str
+        target["last_called_display"] = disp
+        target["last_called_by"] = caller_username
 
     if status in ("picked", "missed", "snooze", "ordered"):
         target["call_status"] = status
@@ -631,6 +636,7 @@ def import_customer_workbook(store: dict, content_bytes: bytes, filename: str, r
     existing_non = store.get("non_customers", [])
 
     # Build lookup index preserving existing live call logs & edits
+    by_id = {c["id"]: c for c in existing_custs if c.get("id")}
     by_firm_key = {}
     by_phone = {}
     for c in existing_custs:
@@ -650,8 +656,10 @@ def import_customer_workbook(store: dict, content_bytes: bytes, filename: str, r
     seen_ids = set()
 
     for idx, new_c in enumerate(parsed["customers"], 1):
-        fk = _norm_key(new_c.get("firm_name") or "") + "|" + _norm_key(new_c.get("customer_name") or "")
-        old = by_firm_key.get(fk)
+        old = by_id.get(new_c.get("id") or "")
+        if not old:
+            fk = _norm_key(new_c.get("firm_name") or "") + "|" + _norm_key(new_c.get("customer_name") or "")
+            old = by_firm_key.get(fk)
         if not old and new_c.get("firm_name"):
             old = by_firm_key.get("F:" + _norm_key(new_c["firm_name"]))
         if not old and new_c.get("phone_1"):
@@ -863,22 +871,27 @@ def _safe_excel_text(val) -> str:
 
 
 def export_customers_excel(store: dict) -> bytes:
-    """Export Customer Master + Live Call Tracking + Non-Customers as a clean styled .xlsx workbook."""
+    """Export Customer Master workbook in the exact same 3-sheet format as MehtaImpex_Customer_Master_v7.xlsx."""
     payload = build_customers_payload(store)
+    # Sort Master Database by original row order / area so printed Excel matches Master sheet cleanly
+    export_custs = sorted(
+        payload["customers"],
+        key=lambda c: (int(c.get("row_no") or 999999), (c.get("city") or ""), (c.get("area") or ""), (c.get("firm_name") or "")),
+    )
+
     wb = openpyxl.Workbook()
     hdr_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
     navy_fill = PatternFill("solid", fgColor="1F4E79")
     picked_fill = PatternFill("solid", fgColor="DCFCE7")
     missed_fill = PatternFill("solid", fgColor="FEF3C7")
 
-    # Sheet 1: Master Customers + Calling Tracker
+    # Sheet 1: Master Database (Exact 16 columns matching original Master Excel)
     ws = wb.active
-    ws.title = "Customer Calling List"
+    ws.title = "Master Database"
     headers = [
-        "ID", "Grade", "Credit", "Customer Name", "Firm Name",
-        "Phone 1", "Phone 2", "Phone 3", "Area", "City",
-        "Address", "PIN Code", "GST Number",
-        "Last Call Status", "Last Called Date/Time", "Called By", "Latest Call Remark", "Follow-Up Date", "Account / Notes"
+        "Cust ID", "GRADE", "Customer Name", "Firm Name",
+        "Phone 1", "Phone 2", "Phone 3", "Address", "Area", "City", "State",
+        "PIN Code", "GST Number", "Credit Rating", "Remarks", "NEW REMARKS",
     ]
     for ci, h in enumerate(headers, 1):
         cell = ws.cell(1, ci, h)
@@ -886,20 +899,32 @@ def export_customers_excel(store: dict) -> bytes:
         cell.fill = navy_fill
         cell.alignment = Alignment(horizontal="center", vertical="center")
 
-    for ri, c in enumerate(payload["customers"], 2):
-        st_lbl = (
-            "Picked Up" if c.get("call_status") == "picked"
-            else "Didn't Pick Up" if c.get("call_status") == "missed"
-            else "Not Called"
-        )
+    for ri, c in enumerate(export_custs, 2):
+        new_rem = clean_str(c.get("latest_remark"))
+        if c.get("last_called_display") and new_rem:
+            new_rem_out = f"{new_rem} [{c['last_called_display']}]"
+        elif c.get("next_call_date") and not new_rem:
+            new_rem_out = f"Next call: {c['next_call_date']}"
+        else:
+            new_rem_out = new_rem
+
         vals = [
-            c.get("id"), c.get("grade"), c.get("credit_rating"),
-            _safe_excel_text(c.get("customer_name")), _safe_excel_text(c.get("firm_name")),
-            _safe_excel_text(c.get("phone_1")), _safe_excel_text(c.get("phone_2")), _safe_excel_text(c.get("phone_3")),
-            _safe_excel_text(c.get("area")), _safe_excel_text(c.get("city")),
-            _safe_excel_text(c.get("address")), _safe_excel_text(c.get("pin_code")), _safe_excel_text(c.get("gst_number")),
-            st_lbl, c.get("last_called_display"), c.get("last_called_by"),
-            _safe_excel_text(c.get("latest_remark")), c.get("follow_up_date"), _safe_excel_text(c.get("notes")),
+            c.get("id"),
+            _safe_excel_text(c.get("grade")),
+            _safe_excel_text(c.get("customer_name")),
+            _safe_excel_text(c.get("firm_name")),
+            _safe_excel_text(c.get("phone_1")),
+            _safe_excel_text(c.get("phone_2")),
+            _safe_excel_text(c.get("phone_3")),
+            _safe_excel_text(c.get("address")),
+            _safe_excel_text(c.get("area")),
+            _safe_excel_text(c.get("city")),
+            _safe_excel_text(c.get("state") or "GUJARAT"),
+            _safe_excel_text(c.get("pin_code")),
+            _safe_excel_text(c.get("gst_number")),
+            _safe_excel_text(c.get("credit_rating")),
+            _safe_excel_text(c.get("notes")),
+            _safe_excel_text(new_rem_out),
         ]
         fill = picked_fill if c.get("today_status") == "today_picked" else (missed_fill if c.get("today_status") == "today_missed" else None)
         for ci, v in enumerate(vals, 1):
@@ -907,31 +932,50 @@ def export_customers_excel(store: dict) -> bytes:
             if fill:
                 cell.fill = fill
 
-    widths = [9, 7, 7, 24, 32, 14, 14, 14, 18, 18, 42, 10, 18, 16, 20, 14, 32, 14, 28]
+    widths = [10, 8, 24, 32, 14, 14, 14, 42, 18, 18, 12, 10, 18, 12, 28, 34]
     for ci, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(ci)].width = w
     ws.freeze_panes = "A2"
 
-    # Sheet 2: Non-Customers
+    # Sheet 2: Non-Customers (Exact 7 columns matching original Master Excel)
     ws2 = wb.create_sheet("Non-Customers")
-    nheaders = ["ID", "Type", "Person Name", "Description", "Phone 1", "Phone 2", "Area", "Last Call Status", "Last Called", "Called By", "Latest Remark"]
+    nheaders = ["Type", "Person Name", "Description", "Phone 1", "Phone 2", "Area/Location", "Remarks"]
     for ci, h in enumerate(nheaders, 1):
         cell = ws2.cell(1, ci, h)
         cell.font = hdr_font
         cell.fill = navy_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
     for ri, n in enumerate(payload["non_customers"], 2):
-        st_lbl = "Picked Up" if n.get("call_status") == "picked" else ("Didn't Pick Up" if n.get("call_status") == "missed" else "Not Called")
         nvals = [
-            n.get("id"), _safe_excel_text(n.get("type")), _safe_excel_text(n.get("person_name")),
-            _safe_excel_text(n.get("description")), _safe_excel_text(n.get("phone_1")), _safe_excel_text(n.get("phone_2")),
-            _safe_excel_text(n.get("area")), st_lbl, n.get("last_called_display"), n.get("last_called_by"),
-            _safe_excel_text(n.get("latest_remark")),
+            _safe_excel_text(n.get("type")),
+            _safe_excel_text(n.get("person_name")),
+            _safe_excel_text(n.get("description")),
+            _safe_excel_text(n.get("phone_1")),
+            _safe_excel_text(n.get("phone_2")),
+            _safe_excel_text(n.get("area")),
+            _safe_excel_text(n.get("remarks") or n.get("latest_remark")),
         ]
         for ci, v in enumerate(nvals, 1):
             ws2.cell(ri, ci, v)
-    for ci, w in enumerate([9, 15, 22, 28, 14, 14, 16, 16, 20, 14, 30], 1):
+    for ci, w in enumerate([16, 24, 30, 14, 14, 18, 30], 1):
         ws2.column_dimensions[get_column_letter(ci)].width = w
     ws2.freeze_panes = "A2"
+
+    # Sheet 3: Lookup (Summary matching original Master Excel)
+    ws3 = wb.create_sheet("Lookup")
+    ws3.cell(1, 1, "MEHTA IMPEX — CUSTOMER DATABASE SUMMARY").font = Font(name="Calibri", size=12, bold=True, color="1F4E79")
+    ws3.cell(3, 1, "Total Customers").font = Font(name="Calibri", size=10, bold=True)
+    ws3.cell(3, 2, len(export_custs))
+    for ci, h in enumerate(["Area", "City", "Customer Count"], 1):
+        cell = ws3.cell(5, ci, h)
+        cell.font = hdr_font
+        cell.fill = navy_fill
+    for idx, a in enumerate(payload["areas"], 6):
+        ws3.cell(idx, 1, a["area"])
+        ws3.cell(idx, 2, a["city"])
+        ws3.cell(idx, 3, a["count"])
+    for ci, w in enumerate([26, 22, 16], 1):
+        ws3.column_dimensions[get_column_letter(ci)].width = w
 
     buf = io.BytesIO()
     wb.save(buf)

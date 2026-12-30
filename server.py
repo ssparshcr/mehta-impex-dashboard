@@ -810,10 +810,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 remark = str(body.get("remark") or "")
                 follow_up = body.get("follow_up_date")
                 snooze_days = body.get("snooze_days")
+                is_regular = body.get("is_regular")
                 try:
                     updated = customers.log_contact_call(
                         cstore, kind, cid, status_val, remark, user["username"],
-                        follow_up_date=follow_up, snooze_days=snooze_days,
+                        follow_up_date=follow_up, snooze_days=snooze_days, is_regular=is_regular,
                     )
                 except ValueError as ve:
                     return self._send_json({"error": str(ve)}, status=400)

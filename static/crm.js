@@ -114,9 +114,10 @@
     stopPoll();
     POLL_TIMER = setInterval(() => {
       if (ACTIVE_WS !== "crm" || $("appShell").hidden) return;
-      // Do not overwrite DOM while the user is actively typing a remark
+      // Do not overwrite DOM while typing or while any row has unsaved draft selections
       const act = document.activeElement;
-      if (act && act.classList && act.classList.contains("crm-remark-input")) return;
+      if (act && act.classList && (act.classList.contains("crm-remark-input") || act.classList.contains("snooze-days-input"))) return;
+      if (document.querySelector(".crm-card.has-draft")) return;
       if (!$("modalCustEdit").hidden || !$("modalCustImport").hidden || !$("modalCallHistory").hidden) return;
       loadCustomers(true);
     }, 30000);
@@ -161,7 +162,7 @@
       <div class="count-card danger" data-crmkpi="to_call_now">
         <div class="count-label">To Call Now</div>
         <div class="count-val">${k.to_call_now ?? k.pending_today ?? 0}</div>
-        <div class="count-sub">${k.vadodara_count || 0} Vadodara • ${k.outside_vadodara_count || 0} Other Cities</div>
+        <div class="count-sub">${k.vadodara_count || 0} Vadodara • ${k.outside_vadodara_count || 0} Outstation</div>
       </div>
       <div class="count-card amber" data-crmkpi="due_callback">
         <div class="count-label">Callbacks Due</div>
@@ -188,11 +189,10 @@
     if (!CRM) return;
     const k = CRM.kpis || {};
 
-    // Area options depend dynamically on City filter (All / Vadodara / Other)
+    // Area options depend dynamically on selected City (All / Vadodara / Anand / Halol / etc.)
     const areaMap = {};
     for (const a of (CRM.areas || [])) {
-      if (CITY_FILTER === "VADODARA" && a.city !== "VADODARA") continue;
-      if (CITY_FILTER === "OUTSIDE" && a.city === "VADODARA") continue;
+      if (CITY_FILTER !== "ALL" && a.city !== CITY_FILTER) continue;
       areaMap[a.area] = (areaMap[a.area] || 0) + a.count;
     }
     const sortedAreas = Object.entries(areaMap).sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]));
@@ -203,11 +203,12 @@
     areaSel.value = sortedAreas.some(([ar]) => ar === prevArea) ? prevArea : "ALL";
     AREA_FILTER = areaSel.value;
 
-    // Clean 3-pill city filter: All Cities, Vadodara, Other Cities
+    // Individual city pills: All Cities, Vadodara, Anand, Bharuch/Ankleshwar, Halol, Nadiad, Ahmedabad, etc. (no "Other Cities")
+    const otherCities = (CRM.cities || []).filter((c) => c.city !== "VADODARA");
     const chipItems = [
       { key: "ALL", lbl: `All Cities (${k.total_customers || 0})` },
       { key: "VADODARA", lbl: `Vadodara (${k.vadodara_count || 0})` },
-      { key: "OUTSIDE", lbl: `Other Cities (${k.outside_vadodara_count || 0})` },
+      ...otherCities.map((c) => ({ key: c.city, lbl: `${c.city} (${c.count})` })),
     ];
     $("crmCityChips").innerHTML = chipItems.map((ch) =>
       `<button type="button" class="cat-pill ${CITY_FILTER === ch.key ? "active" : ""}" data-citychip="${esc(ch.key)}">${esc(ch.lbl)}</button>`
@@ -219,8 +220,7 @@
     return (CRM.customers || []).filter((c) => {
       const city = (c.city || "OTHER").toUpperCase();
       const area = (c.area || "UNSPECIFIED").toUpperCase();
-      if (CITY_FILTER === "VADODARA" && city !== "VADODARA") return false;
-      if (CITY_FILTER === "OUTSIDE" && city === "VADODARA") return false;
+      if (CITY_FILTER !== "ALL" && city !== CITY_FILTER) return false;
       if (AREA_FILTER !== "ALL" && area !== AREA_FILTER) return false;
 
       if (CALL_FILTER === "to_call_now" && !["due_callback", "missed_today", "to_call", "regular_due"].includes(c.queue_bucket)) return false;
@@ -290,7 +290,7 @@
       : "";
 
     return `
-      <article class="crm-card ${cardTone}" data-kind="customer" data-id="${esc(rec.id)}">
+      <article class="crm-card ${cardTone}" data-kind="customer" data-id="${esc(rec.id)}" data-orig-reg="${rec.is_regular ? "1" : "0"}" data-draft-reg="${rec.is_regular ? "1" : "0"}" data-draft-action="">
         <div class="crm-card-top">
           <div class="crm-firm-row">
             <span class="crm-firm-name">${esc(title)}</span>
@@ -313,18 +313,18 @@
             placeholder="Write remark (e.g. Call after 5 days, Order next week)..."
             value=""
           />
-          <button type="button" class="btn btn-call-picked btn-xs" data-logcall="picked" title="Picked Up &amp; move to bottom">✅ Picked</button>
-          <button type="button" class="btn btn-call-missed btn-xs" data-logcall="missed" title="Didn't Pick Up (retry)">📵 Missed</button>
-          <button type="button" class="btn btn-ordered btn-xs" data-snooze="14" data-status="ordered" title="Already ordered recently — hide for 2 weeks">📦 Ordered (+14d)</button>
-          <button type="button" class="btn btn-outline btn-xs" data-snooze="5" data-status="snooze" title="Call after 5 days">+5d</button>
-          <button type="button" class="btn btn-outline btn-xs" data-snooze="7" data-status="snooze" title="Call next week (+7 days)">+7d</button>
+          <button type="button" class="btn btn-xs crm-choice" data-pick-action="picked" title="Select Picked Up (click Done / Save to confirm)">✅ Picked</button>
+          <button type="button" class="btn btn-xs crm-choice" data-pick-action="missed" title="Select Didn't Pick Up (click Done / Save to confirm)">📵 Missed</button>
+          <button type="button" class="btn btn-xs crm-choice" data-pick-action="ordered" title="Select Ordered Recently +14d (click Done / Save to confirm)">📦 Ordered (+14d)</button>
+          <button type="button" class="btn btn-xs crm-choice" data-pick-action="snooze:5" title="Select Call after 5 days">+5d</button>
+          <button type="button" class="btn btn-xs crm-choice" data-pick-action="snooze:7" title="Select Call next week (+7 days)">+7d</button>
           <span class="snooze-inline">
             <input type="number" min="1" max="180" class="snooze-days-input" placeholder="Days" title="Custom days to call again" />
-            <button type="button" class="btn btn-outline btn-xs" data-custom-snooze="1" title="Call after N days">Set</button>
           </span>
-          <button type="button" class="btn btn-outline btn-xs ${rec.is_regular ? "btn-reg-active" : ""}" data-togglereg="${esc(rec.id)}" title="Mark Regular Customer (orders directly, call rarely)">⭐ Regular</button>
+          <button type="button" class="btn btn-xs crm-choice ${rec.is_regular ? "selected" : ""}" data-pick-regular="1" title="Toggle Regular Customer (click Done / Save to confirm)">⭐ Regular</button>
+          <button type="button" class="btn btn-xs btn-save-done" data-save-row="1" title="Save selected changes &amp; update queue">💾 Done / Save</button>
           <button type="button" class="btn btn-outline btn-xs" data-callhist="${esc(rec.id)}" title="Call History">🕒 ${histCount}</button>
-          <button type="button" class="btn btn-outline btn-xs" data-editcontact="${esc(rec.id)}" title="Full details, address, GST &amp; edit">✏️ Info</button>
+          <button type="button" class="btn btn-outline btn-xs" data-editcontact="${esc(rec.id)}" title="Edit or Delete customer">✏️ Edit / Del</button>
         </div>
       </article>
     `;
@@ -427,17 +427,61 @@
     }
   }
 
-  async function submitCallLog(cardEl, status, snoozeDays = null) {
+  function syncCardDraftState(cardEl) {
+    if (!cardEl) return;
+    const act = cardEl.dataset.draftAction || "";
+    const regChanged = (cardEl.dataset.draftReg || "0") !== (cardEl.dataset.origReg || "0");
+    const rem = (cardEl.querySelector(".crm-remark-input")?.value || "").trim();
+    const customDays = Number(cardEl.querySelector(".snooze-days-input")?.value || 0);
+    const hasDraft = Boolean(act || regChanged || rem || customDays >= 1);
+    cardEl.classList.toggle("has-draft", hasDraft);
+    const saveBtn = cardEl.querySelector("[data-save-row]");
+    if (saveBtn) saveBtn.classList.toggle("ready", hasDraft);
+  }
+
+  async function saveCardChanges(cardEl) {
     const kind = cardEl.dataset.kind;
     const id = cardEl.dataset.id;
-    const inputEl = cardEl.querySelector(".crm-remark-input");
-    const btns = cardEl.querySelectorAll("button");
-    const remark = (inputEl?.value || "").trim();
+    const act = cardEl.dataset.draftAction || "";
+    const regChanged = (cardEl.dataset.draftReg || "0") !== (cardEl.dataset.origReg || "0");
+    const draftReg = cardEl.dataset.draftReg === "1";
+    const remark = (cardEl.querySelector(".crm-remark-input")?.value || "").trim();
+    const customDays = Number(cardEl.querySelector(".snooze-days-input")?.value || 0);
 
+    let status = "";
+    let snoozeDays = null;
+
+    if (act === "picked" || act === "missed") {
+      status = act;
+    } else if (act === "ordered") {
+      status = "ordered";
+      snoozeDays = 14;
+    } else if (act.startsWith("snooze:")) {
+      status = "snooze";
+      const d = act === "snooze:custom" ? customDays : Number(act.split(":")[1]);
+      if (!d || d < 1) {
+        toast("Enter number of days (e.g. 5 or 10)");
+        cardEl.querySelector(".snooze-days-input")?.focus();
+        return;
+      }
+      snoozeDays = d;
+    } else if (customDays >= 1) {
+      status = "snooze";
+      snoozeDays = customDays;
+    } else if (remark || regChanged) {
+      status = "note";
+    } else {
+      toast("Select Picked / Missed / Ordered / Days or write a remark first, then click Done / Save");
+      return;
+    }
+
+    const btns = cardEl.querySelectorAll("button");
     btns.forEach((b) => { b.disabled = true; });
     try {
       const payload = { kind, id, status, remark };
-      if (snoozeDays !== null && snoozeDays !== undefined) payload.snooze_days = snoozeDays;
+      if (snoozeDays !== null) payload.snooze_days = snoozeDays;
+      if (regChanged) payload.is_regular = draftReg;
+
       const res = await fetch("/api/customers/call", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -445,34 +489,19 @@
       });
       const json = await safeJson(res);
       if (!res.ok) {
-        toast(json.error || "Failed to update call");
+        toast(json.error || "Failed to save");
         return;
       }
       await loadCustomers(true);
-      if (status === "ordered") toast(`Marked Ordered Recently (+${snoozeDays || 14}d) — moved below`);
-      else if (status === "snooze") toast(`Scheduled after ${snoozeDays} days — moved below`);
-      else if (status === "picked") toast("Marked Picked Up — moved below");
-      else toast("Marked Didn't Pick Up — kept in retry queue");
+      if (status === "ordered") toast(`Saved: Ordered Recently (+${snoozeDays}d)`);
+      else if (status === "snooze") toast(`Saved: Call after ${snoozeDays} days`);
+      else if (status === "picked") toast("Saved: Picked Up");
+      else if (status === "missed") toast("Saved: Didn't Pick Up");
+      else toast("Saved changes");
     } catch {
-      toast("Network error logging call");
+      toast("Network error saving update");
     } finally {
       btns.forEach((b) => { b.disabled = false; });
-    }
-  }
-
-  async function toggleRegularFlag(id) {
-    try {
-      const res = await fetch("/api/customers/regular", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
-      });
-      const json = await safeJson(res);
-      if (!res.ok) return toast(json.error || "Failed to update regular status");
-      await loadCustomers(true);
-      toast(json.contact?.is_regular ? "Marked as Regular Customer (lower priority)" : "Removed Regular tag");
-    } catch {
-      toast("Network error");
     }
   }
 
@@ -618,31 +647,34 @@
         }
         return;
       }
-      const logBtn = e.target.closest("[data-logcall]");
-      if (logBtn) {
-        submitCallLog(logBtn.closest(".crm-card"), logBtn.dataset.logcall);
-        return;
-      }
-      const snoozeBtn = e.target.closest("[data-snooze]");
-      if (snoozeBtn) {
-        submitCallLog(snoozeBtn.closest(".crm-card"), snoozeBtn.dataset.status || "snooze", Number(snoozeBtn.dataset.snooze));
-        return;
-      }
-      const customSnzBtn = e.target.closest("[data-custom-snooze]");
-      if (customSnzBtn) {
-        const card = customSnzBtn.closest(".crm-card");
-        const daysVal = Number(card.querySelector(".snooze-days-input")?.value || 0);
-        if (!daysVal || daysVal < 1) {
-          toast("Enter number of days (e.g. 5 or 10)");
-          card.querySelector(".snooze-days-input")?.focus();
-          return;
+      const pickBtn = e.target.closest("[data-pick-action]");
+      if (pickBtn) {
+        const card = pickBtn.closest(".crm-card");
+        const val = pickBtn.dataset.pickAction;
+        const wasSelected = card.dataset.draftAction === val;
+        card.dataset.draftAction = wasSelected ? "" : val;
+        card.querySelectorAll("[data-pick-action]").forEach((b) => {
+          b.classList.toggle("selected", b.dataset.pickAction === card.dataset.draftAction);
+        });
+        if (!wasSelected && val !== "snooze:custom") {
+          const inp = card.querySelector(".snooze-days-input");
+          if (inp) inp.value = "";
         }
-        submitCallLog(card, "snooze", daysVal);
+        syncCardDraftState(card);
         return;
       }
-      const regBtn = e.target.closest("[data-togglereg]");
+      const regBtn = e.target.closest("[data-pick-regular]");
       if (regBtn) {
-        toggleRegularFlag(regBtn.dataset.togglereg);
+        const card = regBtn.closest(".crm-card");
+        const nextReg = card.dataset.draftReg === "1" ? "0" : "1";
+        card.dataset.draftReg = nextReg;
+        regBtn.classList.toggle("selected", nextReg === "1");
+        syncCardDraftState(card);
+        return;
+      }
+      const saveBtn = e.target.closest("[data-save-row]");
+      if (saveBtn) {
+        saveCardChanges(saveBtn.closest(".crm-card"));
         return;
       }
       const histBtn = e.target.closest("[data-callhist]");
@@ -661,12 +693,20 @@
       }
     });
 
-    // Pressing Enter inside a customer remark input saves as Picked Up
-    $("crmList").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && e.target.classList?.contains("crm-remark-input")) {
-        e.preventDefault();
-        submitCallLog(e.target.closest(".crm-card"), "picked");
+    // Highlight Done / Save when user types remark or custom days (no auto-submit!)
+    $("crmList").addEventListener("input", (e) => {
+      const card = e.target.closest(".crm-card");
+      if (!card) return;
+      if (e.target.classList?.contains("snooze-days-input")) {
+        const val = Number(e.target.value || 0);
+        if (val >= 1) {
+          card.dataset.draftAction = "snooze:custom";
+          card.querySelectorAll("[data-pick-action]").forEach((b) => b.classList.remove("selected"));
+        } else if (card.dataset.draftAction === "snooze:custom") {
+          card.dataset.draftAction = "";
+        }
       }
+      syncCardDraftState(card);
     });
 
     $("btnCrmRefresh").addEventListener("click", () => loadCustomers(false).then(() => toast("Refreshed live calling list")));
