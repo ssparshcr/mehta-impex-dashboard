@@ -107,7 +107,7 @@ class CloudDataSync:
                             continue
                         rel_path = parts[1].lstrip("/")
                         if (
-                            rel_path not in ("stock_store.json", "users.json", "audit_log.json", "uploads_index.json")
+                            rel_path not in ("stock_store.json", "customers_store.json", "users.json", "audit_log.json", "uploads_index.json")
                             and not rel_path.startswith("backups/")
                             and not rel_path.startswith("uploads/")
                         ):
