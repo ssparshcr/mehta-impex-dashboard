@@ -164,31 +164,20 @@
 
         <div id="crmCustomerFilters">
           <div class="crm-filters-row">
-            <input type="search" id="crmSearch" class="crm-search-input" placeholder="Search firm name, customer, phone number, area, city, GST, or remark..." autocomplete="off" />
-            <div id="crmCityWrap">
-              <select id="crmCityFilter" class="top-select" title="Filter by City (Vadodara vs Other Cities)"></select>
-            </div>
+            <input type="search" id="crmSearch" class="crm-search-input" placeholder="Search name, firm, phone, area, city, or remark..." autocomplete="off" />
             <div id="crmAreaWrap">
               <select id="crmAreaFilter" class="top-select" title="Filter by Area"></select>
             </div>
-            <div>
-              <select id="crmCallFilter" class="top-select" title="Filter by today's calling status">
-                <option value="ALL">All Call Statuses</option>
-                <option value="pending_today">Not Called Today (Pending)</option>
+            <div id="crmCallWrap">
+              <select id="crmCallFilter" class="top-select" title="Filter calling queue">
+                <option value="ALL">Priority Queue (Work on Top)</option>
+                <option value="to_call_now">To Call Now (Hide Done &amp; Snoozed)</option>
+                <option value="due_callback">Callbacks Due Today</option>
                 <option value="today_missed">Didn't Pick Up Today (Retry)</option>
-                <option value="today_picked">Picked Up Today (Done)</option>
+                <option value="today_picked">Done / Picked Up Today</option>
+                <option value="snoozed">Snoozed / Ordered Recently</option>
+                <option value="regular">Regular Customers (Rare Calls)</option>
                 <option value="never_called">Never Called Yet</option>
-                <option value="called_earlier">Called Earlier Days</option>
-              </select>
-            </div>
-            <div id="crmGradeWrap">
-              <select id="crmGradeFilter" class="top-select" title="Filter by Grade / Credit Rating">
-                <option value="ALL">All Grades / Credit</option>
-                <option value="GRADE_A">Grade A Accounts</option>
-                <option value="CREDIT_A">Credit A</option>
-                <option value="CREDIT_B">Credit B</option>
-                <option value="CREDIT_C">Credit C</option>
-                <option value="CREDIT_D">Credit D</option>
               </select>
             </div>
           </div>
@@ -197,7 +186,7 @@
           <div class="cat-pills-row" id="crmNonTypeChips" style="margin-top:8px" hidden></div>
         </div>
 
-        <div class="crm-cards-grid" id="crmList"></div>
+        <div class="crm-list" id="crmList"></div>
 
         <div id="crmLogWrap" hidden>
           <div style="display:flex;gap:8px;margin-bottom:8px">
@@ -636,9 +625,14 @@
             <input type="text" id="cCredit" placeholder="A / B / C / D" />
           </div>
           <div class="form-field">
-            <label>Follow-Up Date</label>
-            <input type="text" id="cFollowUp" placeholder="e.g. 02-Jan" />
+            <label>Next Call / Follow-Up Date</label>
+            <input type="date" id="cFollowUp" />
           </div>
+        </div>
+
+        <div class="form-field cust-only-field" style="flex-direction:row;align-items:center;gap:8px;margin-top:2px">
+          <input type="checkbox" id="cIsRegular" style="width:auto" />
+          <label for="cIsRegular" style="margin:0;cursor:pointer">Regular Customer (orders directly on their own — keep lower in calling list)</label>
         </div>
 
         <div class="form-field cust-only-field">

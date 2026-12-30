@@ -809,14 +809,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 status_val = str(body.get("status") or "").strip().lower()
                 remark = str(body.get("remark") or "")
                 follow_up = body.get("follow_up_date")
+                snooze_days = body.get("snooze_days")
                 try:
                     updated = customers.log_contact_call(
-                        cstore, kind, cid, status_val, remark, user["username"], follow_up_date=follow_up
+                        cstore, kind, cid, status_val, remark, user["username"],
+                        follow_up_date=follow_up, snooze_days=snooze_days,
                     )
                 except ValueError as ve:
                     return self._send_json({"error": str(ve)}, status=400)
                 target_lbl = updated.get("firm_name") or updated.get("person_name") or updated.get("customer_name") or cid
-                status_txt = "Picked Up" if status_val == "picked" else ("Didn't Pick Up" if status_val == "missed" else "Note")
+                status_map = {
+                    "picked": "Picked Up",
+                    "missed": "Didn't Pick Up",
+                    "snooze": "Scheduled Callback",
+                    "ordered": "Ordered Recently",
+                    "note": "Note",
+                }
+                status_txt = status_map.get(status_val, status_val)
                 auth.log_event(user["username"], "CUSTOMER_CALL", f"{status_txt}: {target_lbl} ({cid}) — {remark[:80]}")
                 customers.schedule_cloud_sync(f"Call log {cid} ({status_val}) by {user['username']}")
                 full_payload = customers.build_customers_payload(cstore)
@@ -826,6 +835,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "kpis": full_payload["kpis"],
                     "recent_calls": full_payload["recent_calls"][:50],
                 })
+
+            if path == "/api/customers/regular":
+                user = self._require_perm("can_view")
+                if not user:
+                    return
+                cstore = customers.ensure_customers_store()
+                cid = str(body.get("id") or "").strip()
+                is_reg = body.get("is_regular")
+                try:
+                    updated = customers.toggle_regular_customer(cstore, cid, is_reg)
+                except ValueError as ve:
+                    return self._send_json({"error": str(ve)}, status=400)
+                nm = updated.get("firm_name") or updated.get("customer_name") or cid
+                auth.log_event(user["username"], "REGULAR_CUSTOMER", f"Set regular={updated['is_regular']} for {nm} ({cid})")
+                customers.schedule_cloud_sync(f"Regular flag {cid} by {user['username']}")
+                full_payload = customers.build_customers_payload(cstore)
+                return self._send_json({"ok": True, "contact": updated, "kpis": full_payload["kpis"]})
 
             if path == "/api/customers/save":
                 user = self._current_user()

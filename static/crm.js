@@ -2,24 +2,14 @@
   let CRM = null;
   let ACTIVE_WS = localStorage.getItem("mi_workspace") || "stock";
   let CRM_TAB = "customers"; // "customers" | "non_customers" | "log"
-  let CITY_FILTER = "ALL"; // "ALL" | "VADODARA" | "OUTSIDE" | exact city
+  let CITY_FILTER = "ALL"; // "ALL" | "VADODARA" | "OUTSIDE"
   let AREA_FILTER = "ALL";
-  let CALL_FILTER = "ALL"; // "ALL" | "pending_today" | "today_missed" | "today_picked" | "never_called" | "called_earlier"
-  let GRADE_FILTER = "ALL";
+  let CALL_FILTER = "ALL"; // "ALL" | "to_call_now" | "due_callback" | "today_missed" | "today_picked" | "snoozed" | "regular" | "never_called"
   let NON_TYPE_FILTER = "ALL";
   let LOG_FILTER = "TODAY"; // "TODAY" | "ALL"
   let EDITING_CONTACT = null; // { kind, id }
   let POLL_TIMER = null;
   let PENDING_IMPORT_FILE = null;
-
-  const QUICK_REMARKS = [
-    "Order taken",
-    "Call back later",
-    "Sent rate / quotation",
-    "No requirement today",
-    "Payment follow-up",
-    "Switched off / busy",
-  ];
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -168,35 +158,25 @@
     }
 
     $("crmKpiGrid").innerHTML = `
-      <div class="count-card" data-crmkpi="ALL">
-        <div class="count-label">Total Customers</div>
-        <div class="count-val">${k.total_customers || 0}</div>
+      <div class="count-card danger" data-crmkpi="to_call_now">
+        <div class="count-label">To Call Now</div>
+        <div class="count-val">${k.to_call_now ?? k.pending_today ?? 0}</div>
         <div class="count-sub">${k.vadodara_count || 0} Vadodara • ${k.outside_vadodara_count || 0} Other Cities</div>
       </div>
+      <div class="count-card amber" data-crmkpi="due_callback">
+        <div class="count-label">Callbacks Due</div>
+        <div class="count-val">${k.due_callbacks || 0} <span style="font-size:12px;color:var(--muted)">due</span></div>
+        <div class="count-sub">${k.called_today_missed || 0} didn't pick up today (retry)</div>
+      </div>
       <div class="count-card green" data-crmkpi="today_picked">
-        <div class="count-label">Picked Up Today</div>
-        <div class="count-val">${k.called_today_picked || 0} <span style="font-size:12px;color:var(--muted)">done</span></div>
-        <div class="count-sub">Spoken today — avoid re-calling</div>
+        <div class="count-label">Called Today (Done)</div>
+        <div class="count-val">${k.called_today_picked || 0} <span style="font-size:12px;color:var(--muted)">/ ${k.total_customers || 0}</span></div>
+        <div class="count-sub">Moved to bottom of queue</div>
       </div>
-      <div class="count-card amber" data-crmkpi="today_missed">
-        <div class="count-label">Didn't Pick Up Today</div>
-        <div class="count-val">${k.called_today_missed || 0} <span style="font-size:12px;color:var(--muted)">retry</span></div>
-        <div class="count-sub">No answer today — call again</div>
-      </div>
-      <div class="count-card danger" data-crmkpi="pending_today">
-        <div class="count-label">Pending Today</div>
-        <div class="count-val">${k.pending_today || 0}</div>
-        <div class="count-sub">Not called today (${k.never_called || 0} never called)</div>
-      </div>
-      <div class="count-card purple" data-crmkpi="GRADE_A">
-        <div class="count-label">Grade A Accounts</div>
-        <div class="count-val">${k.grade_a_count || 0}</div>
-        <div class="count-sub">High-priority accounts</div>
-      </div>
-      <div class="count-card" data-crmkpi="NON_CUSTOMERS">
-        <div class="count-label">Non-Customers &amp; Vendors</div>
-        <div class="count-val">${k.non_customers_count || 0}</div>
-        <div class="count-sub">Tempo, Cutter, Labour, Vendors</div>
+      <div class="count-card purple" data-crmkpi="snoozed">
+        <div class="count-label">Snoozed / Ordered / Regular</div>
+        <div class="count-val">${k.snoozed_count || 0} <span style="font-size:12px;color:var(--muted)">snoozed</span></div>
+        <div class="count-sub">${k.regular_count || 0} Regular customers (rare calls)</div>
       </div>
     `;
 
@@ -207,29 +187,15 @@
   function populateCityAndAreaFilters() {
     if (!CRM) return;
     const k = CRM.kpis || {};
-    const citySel = $("crmCityFilter");
-    const prevCity = CITY_FILTER;
 
-    let cityOpts = `
-      <option value="ALL">All Cities (${k.total_customers || 0})</option>
-      <option value="VADODARA">Vadodara Only (${k.vadodara_count || 0})</option>
-      <option value="OUTSIDE">Other Cities / Outside Vadodara (${k.outside_vadodara_count || 0})</option>
-      <option disabled>──────────────</option>
-    `;
-    cityOpts += (CRM.cities || []).map((c) => `<option value="${esc(c.city)}">${esc(c.city)} (${c.count})</option>`).join("");
-    citySel.innerHTML = cityOpts;
-    citySel.value = [...citySel.options].some((o) => o.value === prevCity) ? prevCity : "ALL";
-    CITY_FILTER = citySel.value;
-
-    // Area options depend dynamically on City filter
+    // Area options depend dynamically on City filter (All / Vadodara / Other)
     const areaMap = {};
     for (const a of (CRM.areas || [])) {
       if (CITY_FILTER === "VADODARA" && a.city !== "VADODARA") continue;
       if (CITY_FILTER === "OUTSIDE" && a.city === "VADODARA") continue;
-      if (!["ALL", "VADODARA", "OUTSIDE"].includes(CITY_FILTER) && a.city !== CITY_FILTER) continue;
       areaMap[a.area] = (areaMap[a.area] || 0) + a.count;
     }
-    const sortedAreas = Object.entries(areaMap).sort((a, b) => (-b[1] + a[1]) === 0 ? a[0].localeCompare(b[0]) : b[1] - a[1]);
+    const sortedAreas = Object.entries(areaMap).sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]));
     const areaSel = $("crmAreaFilter");
     const prevArea = AREA_FILTER;
     areaSel.innerHTML = `<option value="ALL">All Areas (${sortedAreas.reduce((s, x) => s + x[1], 0)})</option>` +
@@ -237,13 +203,11 @@
     areaSel.value = sortedAreas.some(([ar]) => ar === prevArea) ? prevArea : "ALL";
     AREA_FILTER = areaSel.value;
 
-    // Quick city pills strip
-    const topOutside = (CRM.cities || []).filter((c) => c.city !== "VADODARA").slice(0, 5);
+    // Clean 3-pill city filter: All Cities, Vadodara, Other Cities
     const chipItems = [
       { key: "ALL", lbl: `All Cities (${k.total_customers || 0})` },
       { key: "VADODARA", lbl: `Vadodara (${k.vadodara_count || 0})` },
       { key: "OUTSIDE", lbl: `Other Cities (${k.outside_vadodara_count || 0})` },
-      ...topOutside.map((c) => ({ key: c.city, lbl: `${c.city} (${c.count})` })),
     ];
     $("crmCityChips").innerHTML = chipItems.map((ch) =>
       `<button type="button" class="cat-pill ${CITY_FILTER === ch.key ? "active" : ""}" data-citychip="${esc(ch.key)}">${esc(ch.lbl)}</button>`
@@ -257,24 +221,18 @@
       const area = (c.area || "UNSPECIFIED").toUpperCase();
       if (CITY_FILTER === "VADODARA" && city !== "VADODARA") return false;
       if (CITY_FILTER === "OUTSIDE" && city === "VADODARA") return false;
-      if (!["ALL", "VADODARA", "OUTSIDE"].includes(CITY_FILTER) && city !== CITY_FILTER) return false;
-
       if (AREA_FILTER !== "ALL" && area !== AREA_FILTER) return false;
 
-      if (CALL_FILTER === "pending_today" && c.called_today) return false;
-      if (CALL_FILTER === "today_picked" && c.today_status !== "today_picked") return false;
+      if (CALL_FILTER === "to_call_now" && !["due_callback", "missed_today", "to_call", "regular_due"].includes(c.queue_bucket)) return false;
+      if (CALL_FILTER === "due_callback" && !c.is_due_callback) return false;
       if (CALL_FILTER === "today_missed" && c.today_status !== "today_missed") return false;
+      if (CALL_FILTER === "today_picked" && c.today_status !== "today_picked") return false;
+      if (CALL_FILTER === "snoozed" && !c.is_snoozed) return false;
+      if (CALL_FILTER === "regular" && !c.is_regular) return false;
       if (CALL_FILTER === "never_called" && c.today_status !== "not_called") return false;
-      if (CALL_FILTER === "called_earlier" && c.today_status !== "called_earlier") return false;
-
-      if (GRADE_FILTER === "GRADE_A" && (c.grade || "").toUpperCase() !== "A" && (c.credit_rating || "").toUpperCase() !== "A") return false;
-      if (["CREDIT_A", "CREDIT_B", "CREDIT_C", "CREDIT_D"].includes(GRADE_FILTER)) {
-        const want = GRADE_FILTER.split("_")[1];
-        if ((c.credit_rating || "").toUpperCase() !== want) return false;
-      }
 
       if (q) {
-        const hay = `${c.firm_name} ${c.customer_name} ${c.phone_1} ${c.phone_2} ${c.phone_3} ${c.area} ${c.city} ${c.address} ${c.gst_number} ${c.latest_remark} ${c.notes}`.toLowerCase();
+        const hay = `${c.firm_name} ${c.customer_name} ${c.phone_1} ${c.phone_2} ${c.phone_3} ${c.area} ${c.city} ${c.latest_remark}`.toLowerCase();
         if (!q.split(/\s+/).every((tok) => hay.includes(tok))) return false;
       }
       return true;
@@ -285,12 +243,8 @@
     const q = ($("crmSearch").value || "").trim().toLowerCase();
     return (CRM.non_customers || []).filter((n) => {
       if (NON_TYPE_FILTER !== "ALL" && (n.type || "Other") !== NON_TYPE_FILTER) return false;
-      if (CALL_FILTER === "pending_today" && n.called_today) return false;
-      if (CALL_FILTER === "today_picked" && n.today_status !== "today_picked") return false;
-      if (CALL_FILTER === "today_missed" && n.today_status !== "today_missed") return false;
-      if (CALL_FILTER === "never_called" && n.today_status !== "not_called") return false;
       if (q) {
-        const hay = `${n.type} ${n.person_name} ${n.description} ${n.phone_1} ${n.phone_2} ${n.area} ${n.remarks} ${n.latest_remark}`.toLowerCase();
+        const hay = `${n.type} ${n.person_name} ${n.description} ${n.phone_1} ${n.phone_2} ${n.area} ${n.remarks}`.toLowerCase();
         if (!q.split(/\s+/).every((tok) => hay.includes(tok))) return false;
       }
       return true;
@@ -298,89 +252,101 @@
   }
 
   function callBadgeHtml(rec) {
-    const caller = rec.last_called_by ? ` by <b>${esc(rec.last_called_by)}</b>` : "";
-    if (rec.today_status === "today_picked") {
-      return `<span class="call-badge cb-picked">✅ Picked Up Today • ${esc(rec.last_called_display)}${caller}</span>`;
+    const caller = rec.last_called_by ? ` • ${esc(rec.last_called_by)}` : "";
+    if (rec.is_due_callback) {
+      return `<span class="call-badge cb-missed" style="background:rgba(220,38,38,0.14);color:var(--danger);border-color:rgba(220,38,38,0.4)">🔔 ${esc(rec.today_status_label)}</span>`;
     }
     if (rec.today_status === "today_missed") {
       const xCnt = rec.missed_today_count > 1 ? ` (${rec.missed_today_count}x)` : "";
-      return `<span class="call-badge cb-missed">📵 Didn't Pick Up Today${xCnt} • ${esc(rec.last_called_display)}${caller} — Retry</span>`;
+      return `<span class="call-badge cb-missed">📵 Retry Today${xCnt}${caller}</span>`;
+    }
+    if (rec.today_status === "today_picked") {
+      return `<span class="call-badge cb-picked">✅ ${esc(rec.today_status_label)}${caller}</span>`;
+    }
+    if (rec.is_snoozed) {
+      return `<span class="call-badge cb-earlier">⏰ ${esc(rec.today_status_label)}</span>`;
     }
     if (rec.today_status === "called_earlier") {
-      return `<span class="call-badge cb-earlier">🕒 Last Called: ${esc(rec.last_called_display)}${caller}</span>`;
+      return `<span class="call-badge cb-earlier">Last: ${esc(rec.last_called_display)} (${rec.total_calls || 1}x)</span>`;
     }
-    return `<span class="call-badge cb-none">⚪ Not Called Today</span>`;
+    return `<span class="call-badge cb-none">⚪ Not Called</span>`;
   }
 
-  function renderContactCard(rec, kind) {
-    const isCust = kind === "customer";
-    const title = isCust ? (rec.firm_name || rec.customer_name || rec.id) : (rec.person_name || rec.description || rec.id);
-    const subTitle = isCust
-      ? (rec.customer_name && rec.firm_name ? rec.customer_name : "")
-      : (rec.description || "");
-    const locTxt = isCust
-      ? `${rec.area || "-"} • ${rec.city || "-"}${rec.pin_code ? ` (${rec.pin_code})` : ""}`
-      : `${rec.type}${rec.area ? ` • ${rec.area}` : ""}`;
-
-    const badges = [];
-    if (isCust && rec.grade) badges.push(`<span class="grade-pill gp-a">Grade ${esc(rec.grade)}</span>`);
-    if (isCust && rec.credit_rating) badges.push(`<span class="grade-pill">Credit ${esc(rec.credit_rating)}</span>`);
-    if (!isCust && rec.type) badges.push(`<span class="grade-pill gp-type">${esc(rec.type)}</span>`);
-    if (isCust && rec.follow_up_date) badges.push(`<span class="grade-pill gp-fu">Follow-up: ${esc(rec.follow_up_date)}</span>`);
-
+  function renderCustomerRow(rec) {
+    const title = rec.firm_name || rec.customer_name || rec.id;
+    const subName = rec.customer_name && rec.firm_name && rec.customer_name !== rec.firm_name ? rec.customer_name : "";
+    const locTxt = `${rec.area || "-"} • ${rec.city || "-"}`;
     const histCount = (rec.call_history || []).length;
-    const cardTone = rec.today_status === "today_picked" ? "card-picked" : rec.today_status === "today_missed" ? "card-missed" : "";
-    const remarkBanner = rec.last_called_at && rec.latest_remark
-      ? `<div class="crm-remark-live"><b>Latest Call Remark:</b> ${esc(rec.latest_remark)}</div>`
-      : rec.latest_remark
-        ? `<div class="crm-remark-legacy"><b>Excel Remark:</b> ${esc(rec.latest_remark)}</div>`
-        : "";
 
-    const notesLine = isCust && (rec.notes && rec.notes !== rec.latest_remark)
-      ? `<div class="crm-sub-meta"><b>Account Notes:</b> ${esc(rec.notes)}</div>`
+    let cardTone = "";
+    if (rec.is_due_callback) cardTone = "card-due";
+    else if (rec.today_status === "today_missed") cardTone = "card-missed";
+    else if (rec.today_status === "today_picked") cardTone = "card-picked";
+    else if (rec.is_snoozed) cardTone = "card-snoozed";
+
+    const regBadge = rec.is_regular ? `<span class="grade-pill gp-reg">⭐ Regular</span>` : "";
+    const remarkLine = rec.latest_remark
+      ? `<div class="crm-latest-line"><b>Remark:</b> ${esc(rec.latest_remark)}</div>`
       : "";
 
     return `
-      <article class="crm-card ${cardTone}" data-kind="${kind}" data-id="${esc(rec.id)}">
+      <article class="crm-card ${cardTone}" data-kind="customer" data-id="${esc(rec.id)}">
         <div class="crm-card-top">
-          <div>
-            <div class="crm-firm-row">
-              <span class="crm-firm-name">${esc(title)}</span>
-              ${badges.join(" ")}
-            </div>
-            <div class="crm-contact-sub">
-              ${subTitle ? `<b>${esc(subTitle)}</b> • ` : ""}
-              <span>📍 ${esc(locTxt)}</span>
-            </div>
+          <div class="crm-firm-row">
+            <span class="crm-firm-name">${esc(title)}</span>
+            ${subName ? `<span class="crm-contact-sub">(${esc(subName)})</span>` : ""}
+            <span class="crm-contact-sub">📍 ${esc(locTxt)}</span>
+            ${regBadge}
           </div>
-          <div class="crm-top-right">
-            ${callBadgeHtml(rec)}
-          </div>
+          <div>${callBadgeHtml(rec)}</div>
         </div>
 
-        <div class="crm-phones-row">${phoneChipsHtml(rec)}</div>
-
-        ${isCust && rec.address ? `<div class="crm-sub-meta"><b>Address:</b> ${esc(rec.address)}${rec.gst_number ? ` • <b>GST:</b> <code>${esc(rec.gst_number)}</code>` : ""}</div>` : ""}
-        ${isCust && !rec.address && rec.gst_number ? `<div class="crm-sub-meta"><b>GST:</b> <code>${esc(rec.gst_number)}</code></div>` : ""}
-        ${notesLine}
-        ${remarkBanner}
-
-        <div class="crm-quick-chips">
-          ${QUICK_REMARKS.map((qr) => `<button type="button" class="quick-remark-chip" data-qrem="${esc(qr)}">${esc(qr)}</button>`).join("")}
+        <div class="crm-mid-row">
+          <div class="crm-phones-row">${phoneChipsHtml(rec)}</div>
+          ${remarkLine}
         </div>
 
         <div class="crm-call-bar">
           <input
             type="text"
             class="crm-remark-input"
-            placeholder="Write call remark (e.g. Order given, Call back 5pm, Didn't pick up)..."
+            placeholder="Write remark (e.g. Call after 5 days, Order next week)..."
             value=""
           />
-          <button type="button" class="btn btn-call-picked" data-logcall="picked" title="Mark Picked Up & save remark + timestamp">✅ Picked Up</button>
-          <button type="button" class="btn btn-call-missed" data-logcall="missed" title="Mark Didn't Pick Up + save timestamp">📵 Didn't Pick Up</button>
-          <button type="button" class="btn btn-outline btn-sm" data-callhist="${esc(rec.id)}">🕒 History (${histCount})</button>
-          <button type="button" class="btn btn-outline btn-sm" data-editcontact="${esc(rec.id)}">✏️ Edit</button>
+          <button type="button" class="btn btn-call-picked btn-xs" data-logcall="picked" title="Picked Up &amp; move to bottom">✅ Picked</button>
+          <button type="button" class="btn btn-call-missed btn-xs" data-logcall="missed" title="Didn't Pick Up (retry)">📵 Missed</button>
+          <button type="button" class="btn btn-ordered btn-xs" data-snooze="14" data-status="ordered" title="Already ordered recently — hide for 2 weeks">📦 Ordered (+14d)</button>
+          <button type="button" class="btn btn-outline btn-xs" data-snooze="5" data-status="snooze" title="Call after 5 days">+5d</button>
+          <button type="button" class="btn btn-outline btn-xs" data-snooze="7" data-status="snooze" title="Call next week (+7 days)">+7d</button>
+          <span class="snooze-inline">
+            <input type="number" min="1" max="180" class="snooze-days-input" placeholder="Days" title="Custom days to call again" />
+            <button type="button" class="btn btn-outline btn-xs" data-custom-snooze="1" title="Call after N days">Set</button>
+          </span>
+          <button type="button" class="btn btn-outline btn-xs ${rec.is_regular ? "btn-reg-active" : ""}" data-togglereg="${esc(rec.id)}" title="Mark Regular Customer (orders directly, call rarely)">⭐ Regular</button>
+          <button type="button" class="btn btn-outline btn-xs" data-callhist="${esc(rec.id)}" title="Call History">🕒 ${histCount}</button>
+          <button type="button" class="btn btn-outline btn-xs" data-editcontact="${esc(rec.id)}" title="Full details, address, GST &amp; edit">✏️ Info</button>
         </div>
+      </article>
+    `;
+  }
+
+  function renderNonCustomerDirCard(rec) {
+    const title = rec.person_name || rec.description || rec.id;
+    const sub = rec.person_name && rec.description ? rec.description : "";
+    const note = rec.remarks || rec.latest_remark || "";
+    return `
+      <article class="crm-card card-dir" data-kind="non_customer" data-id="${esc(rec.id)}">
+        <div class="crm-card-top">
+          <div class="crm-firm-row">
+            <span class="grade-pill gp-type">${esc(rec.type || "Other")}</span>
+            <span class="crm-firm-name">${esc(title)}</span>
+          </div>
+          <button type="button" class="btn btn-outline btn-xs" data-editcontact="${esc(rec.id)}">✏️ Edit</button>
+        </div>
+        ${sub ? `<div class="crm-contact-sub">${esc(sub)}</div>` : ""}
+        ${rec.area ? `<div class="crm-contact-sub">📍 ${esc(rec.area)}</div>` : ""}
+        <div class="crm-phones-row">${phoneChipsHtml(rec)}</div>
+        ${note ? `<div class="crm-contact-sub"><b>Note:</b> ${esc(note)}</div>` : ""}
       </article>
     `;
   }
@@ -397,28 +363,43 @@
 
     $("crmCustomerFilters").hidden = isLogTab;
     $("crmCityChips").hidden = !isCustTab;
-    $("crmCityWrap").hidden = !isCustTab;
     $("crmAreaWrap").hidden = !isCustTab;
-    $("crmGradeWrap").hidden = !isCustTab;
+    $("crmCallWrap").hidden = !isCustTab;
     $("crmNonTypeChips").hidden = !isNonTab;
     $("crmList").hidden = isLogTab;
     $("crmLogWrap").hidden = !isLogTab;
 
+    $("crmList").className = isNonTab ? "crm-noncust-grid" : "crm-list";
+
     if (isCustTab) {
       const list = filteredCustomers();
-      $("crmShowingCount").textContent = `Showing ${list.length} of ${(CRM.customers || []).length} customers`;
-      $("crmList").innerHTML = list.length
-        ? list.map((c) => renderContactCard(c, "customer")).join("")
-        : `<div class="crm-empty card">No customers match this City / Area / Call filter.</div>`;
+      const activeList = list.filter((c) => ["due_callback", "missed_today", "to_call", "regular_due"].includes(c.queue_bucket));
+      const laterList = list.filter((c) => ["snoozed", "done_today"].includes(c.queue_bucket));
+
+      $("crmShowingCount").textContent = `${activeList.length} to call • ${laterList.length} done/snoozed (${list.length} shown)`;
+
+      if (!list.length) {
+        $("crmList").innerHTML = `<div class="crm-empty card">No customers match this filter.</div>`;
+        return;
+      }
+
+      if (CALL_FILTER === "ALL" && activeList.length && laterList.length) {
+        $("crmList").innerHTML =
+          activeList.map(renderCustomerRow).join("") +
+          `<div class="crm-queue-divider">Done Today / Snoozed / Ordered Recently (${laterList.length}) — Shown Below</div>` +
+          laterList.map(renderCustomerRow).join("");
+      } else {
+        $("crmList").innerHTML = list.map(renderCustomerRow).join("");
+      }
     } else if (isNonTab) {
       const types = CRM.non_customer_types || [];
       $("crmNonTypeChips").innerHTML =
         `<button type="button" class="cat-pill ${NON_TYPE_FILTER === "ALL" ? "active" : ""}" data-nontype="ALL">All Types (${(CRM.non_customers || []).length})</button>` +
         types.map((t) => `<button type="button" class="cat-pill ${NON_TYPE_FILTER === t.type ? "active" : ""}" data-nontype="${esc(t.type)}">${esc(t.type)} (${t.count})</button>`).join("");
       const list = filteredNonCustomers();
-      $("crmShowingCount").textContent = `Showing ${list.length} of ${(CRM.non_customers || []).length} non-customer contacts`;
+      $("crmShowingCount").textContent = `${list.length} reference contacts (Tempo, Vendor, Cutter, Labour)`;
       $("crmList").innerHTML = list.length
-        ? list.map((n) => renderContactCard(n, "non_customer")).join("")
+        ? list.map(renderNonCustomerDirCard).join("")
         : `<div class="crm-empty card">No contacts match your filter.</div>`;
     } else {
       const logs = (CRM.recent_calls || []).filter((ev) => LOG_FILTER === "ALL" || ev.date === CRM.today_date);
@@ -435,47 +416,63 @@
           </td>
           <td>${ev.status === "picked"
             ? `<span class="call-badge cb-picked">✅ Picked Up</span>`
-            : `<span class="call-badge cb-missed">📵 Didn't Pick Up</span>`}</td>
+            : ev.status === "ordered"
+              ? `<span class="call-badge cb-picked">📦 Ordered Recently</span>`
+              : ev.status === "snooze"
+                ? `<span class="call-badge cb-earlier">⏰ Scheduled Later</span>`
+                : `<span class="call-badge cb-missed">📵 Didn't Pick Up</span>`}</td>
           <td>${esc(ev.remark || "-")}</td>
         </tr>
-      `).join("") : `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--muted)">No calls logged yet for this filter. Use Picked Up / Didn't Pick Up on any contact card!</td></tr>`;
+      `).join("") : `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--muted)">No calls logged yet for this filter.</td></tr>`;
     }
   }
 
-  async function submitCallLog(cardEl, status) {
+  async function submitCallLog(cardEl, status, snoozeDays = null) {
     const kind = cardEl.dataset.kind;
     const id = cardEl.dataset.id;
     const inputEl = cardEl.querySelector(".crm-remark-input");
-    const btnPicked = cardEl.querySelector('[data-logcall="picked"]');
-    const btnMissed = cardEl.querySelector('[data-logcall="missed"]');
+    const btns = cardEl.querySelectorAll("button");
     const remark = (inputEl?.value || "").trim();
 
-    if (btnPicked) btnPicked.disabled = true;
-    if (btnMissed) btnMissed.disabled = true;
+    btns.forEach((b) => { b.disabled = true; });
     try {
+      const payload = { kind, id, status, remark };
+      if (snoozeDays !== null && snoozeDays !== undefined) payload.snooze_days = snoozeDays;
       const res = await fetch("/api/customers/call", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind, id, status, remark }),
+        body: JSON.stringify(payload),
       });
       const json = await safeJson(res);
       if (!res.ok) {
-        toast(json.error || "Failed to log call");
+        toast(json.error || "Failed to update call");
         return;
       }
-      // Patch local CRM cache immediately for snappy UI
-      const pool = kind === "customer" ? CRM.customers : CRM.non_customers;
-      const idx = pool.findIndex((r) => r.id === id);
-      if (idx >= 0) pool[idx] = json.contact;
-      CRM.kpis = json.kpis || CRM.kpis;
-      if (json.recent_calls) CRM.recent_calls = json.recent_calls;
-      toast(status === "picked" ? "Marked Picked Up + timestamp saved" : "Marked Didn't Pick Up + timestamp saved");
-      renderCrmAll();
+      await loadCustomers(true);
+      if (status === "ordered") toast(`Marked Ordered Recently (+${snoozeDays || 14}d) — moved below`);
+      else if (status === "snooze") toast(`Scheduled after ${snoozeDays} days — moved below`);
+      else if (status === "picked") toast("Marked Picked Up — moved below");
+      else toast("Marked Didn't Pick Up — kept in retry queue");
     } catch {
       toast("Network error logging call");
     } finally {
-      if (btnPicked) btnPicked.disabled = false;
-      if (btnMissed) btnMissed.disabled = false;
+      btns.forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  async function toggleRegularFlag(id) {
+    try {
+      const res = await fetch("/api/customers/regular", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const json = await safeJson(res);
+      if (!res.ok) return toast(json.error || "Failed to update regular status");
+      await loadCustomers(true);
+      toast(json.contact?.is_regular ? "Marked as Regular Customer (lower priority)" : "Removed Regular tag");
+    } catch {
+      toast("Network error");
     }
   }
 
@@ -527,7 +524,8 @@
     $("cGrade").value = contactObj?.grade || "";
     $("cCredit").value = contactObj?.credit_rating || "";
     $("cAddress").value = contactObj?.address || "";
-    $("cFollowUp").value = contactObj?.follow_up_date || "";
+    $("cFollowUp").value = contactObj?.next_call_date || contactObj?.follow_up_date || "";
+    $("cIsRegular").checked = !!contactObj?.is_regular;
     $("cNotes").value = isCust ? (contactObj?.notes || "") : (contactObj?.remarks || "");
     $("cLatestRemark").value = contactObj?.latest_remark || "";
 
@@ -558,41 +556,19 @@
     $("crmKpiGrid").addEventListener("click", (e) => {
       const card = e.target.closest("[data-crmkpi]");
       if (!card) return;
-      const key = card.dataset.crmkpi;
-      if (key === "NON_CUSTOMERS") {
-        CRM_TAB = "non_customers";
-        CALL_FILTER = "ALL";
-      } else if (key === "GRADE_A") {
-        CRM_TAB = "customers";
-        GRADE_FILTER = "GRADE_A";
-        CALL_FILTER = "ALL";
-      } else {
-        CRM_TAB = "customers";
-        GRADE_FILTER = "ALL";
-        CALL_FILTER = key;
-      }
+      CRM_TAB = "customers";
+      CALL_FILTER = card.dataset.crmkpi;
       $("crmCallFilter").value = CALL_FILTER;
-      $("crmGradeFilter").value = GRADE_FILTER;
       renderCrmContent();
     });
 
     $("crmSearch").addEventListener("input", () => renderCrmContent());
-    $("crmCityFilter").addEventListener("change", (e) => {
-      CITY_FILTER = e.target.value;
-      AREA_FILTER = "ALL";
-      populateCityAndAreaFilters();
-      renderCrmContent();
-    });
     $("crmAreaFilter").addEventListener("change", (e) => {
       AREA_FILTER = e.target.value;
       renderCrmContent();
     });
     $("crmCallFilter").addEventListener("change", (e) => {
       CALL_FILTER = e.target.value;
-      renderCrmContent();
-    });
-    $("crmGradeFilter").addEventListener("change", (e) => {
-      GRADE_FILTER = e.target.value;
       renderCrmContent();
     });
 
@@ -645,6 +621,28 @@
       const logBtn = e.target.closest("[data-logcall]");
       if (logBtn) {
         submitCallLog(logBtn.closest(".crm-card"), logBtn.dataset.logcall);
+        return;
+      }
+      const snoozeBtn = e.target.closest("[data-snooze]");
+      if (snoozeBtn) {
+        submitCallLog(snoozeBtn.closest(".crm-card"), snoozeBtn.dataset.status || "snooze", Number(snoozeBtn.dataset.snooze));
+        return;
+      }
+      const customSnzBtn = e.target.closest("[data-custom-snooze]");
+      if (customSnzBtn) {
+        const card = customSnzBtn.closest(".crm-card");
+        const daysVal = Number(card.querySelector(".snooze-days-input")?.value || 0);
+        if (!daysVal || daysVal < 1) {
+          toast("Enter number of days (e.g. 5 or 10)");
+          card.querySelector(".snooze-days-input")?.focus();
+          return;
+        }
+        submitCallLog(card, "snooze", daysVal);
+        return;
+      }
+      const regBtn = e.target.closest("[data-togglereg]");
+      if (regBtn) {
+        toggleRegularFlag(regBtn.dataset.togglereg);
         return;
       }
       const histBtn = e.target.closest("[data-callhist]");
@@ -701,6 +699,7 @@
         credit_rating: $("cCredit").value.trim(),
         address: $("cAddress").value.trim(),
         follow_up_date: $("cFollowUp").value.trim(),
+        is_regular: $("cIsRegular").checked,
         notes: $("cNotes").value.trim(),
         latest_remark: $("cLatestRemark").value.trim(),
       } : {

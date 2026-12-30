@@ -276,19 +276,62 @@ def schedule_cloud_sync(message: str) -> None:
         _SYNC_TIMER.start()
 
 
+def _fmt_short_date(iso_date: str) -> str:
+    if not iso_date:
+        return ""
+    try:
+        dt = datetime.datetime.strptime(iso_date[:10], "%Y-%m-%d")
+        return dt.strftime("%d-%b")
+    except Exception:
+        return iso_date
+
+
 def _enrich_call_state(rec: dict, today_str: str) -> dict:
     out = dict(rec)
     called_today = (rec.get("last_called_date") == today_str)
     st = rec.get("call_status") or "none"
     missed_today = int(rec.get("missed_today_count", 0) or 0) if rec.get("missed_today_date") == today_str else 0
 
-    if called_today and st == "picked":
+    next_call = clean_str(rec.get("next_call_date") or rec.get("follow_up_date"))
+    is_regular = bool(rec.get("is_regular"))
+    snoozed = bool(next_call and next_call > today_str)
+    due_callback = bool(next_call and next_call <= today_str and not (called_today and st in ("picked", "ordered", "snooze")))
+
+    days_until_next = None
+    if next_call:
+        try:
+            d_today = datetime.datetime.strptime(today_str, "%Y-%m-%d").date()
+            d_next = datetime.datetime.strptime(next_call[:10], "%Y-%m-%d").date()
+            days_until_next = (d_next - d_today).days
+        except Exception:
+            days_until_next = None
+
+    if called_today and st == "ordered":
+        today_badge = "today_picked"
+        today_label = f"Ordered Today • Next: {_fmt_short_date(next_call)}" if next_call else f"Ordered Today ({rec.get('last_called_display', '')})"
+    elif called_today and st == "snooze":
+        today_badge = "today_picked"
+        today_label = f"Call {_fmt_short_date(next_call)} (in {days_until_next}d)" if next_call and days_until_next is not None else "Snoozed Today"
+    elif called_today and st == "picked":
         today_badge = "today_picked"
         today_label = f"Picked Up Today ({rec.get('last_called_display', '')})"
     elif called_today and st == "missed":
         today_badge = "today_missed"
         cnt_lbl = f" ({missed_today}x)" if missed_today > 1 else ""
         today_label = f"Didn't Pick Up Today{cnt_lbl} ({rec.get('last_called_display', '')})"
+    elif snoozed:
+        today_badge = "snoozed"
+        rem_days = f"in {days_until_next}d" if days_until_next is not None else ""
+        if rec.get("snooze_reason") == "Ordered recently":
+            today_label = f"Ordered Recently • Call {_fmt_short_date(next_call)} ({rem_days})"
+        else:
+            today_label = f"Scheduled {_fmt_short_date(next_call)} ({rem_days})"
+    elif due_callback:
+        today_badge = "due_callback"
+        if days_until_next == 0:
+            today_label = f"Callback Due Today ({_fmt_short_date(next_call)})"
+        else:
+            today_label = f"Callback Overdue ({_fmt_short_date(next_call)})"
     elif rec.get("last_called_at"):
         today_badge = "called_earlier"
         today_label = f"Last Called: {rec.get('last_called_display', rec.get('last_called_date', ''))}"
@@ -296,10 +339,45 @@ def _enrich_call_state(rec: dict, today_str: str) -> dict:
         today_badge = "not_called"
         today_label = "Not Called Yet"
 
+    # Priority queue bucket:
+    # 0 = Due callback today/overdue, 1 = Missed today (retry), 2 = Uncalled / least-called normal,
+    # 3 = Regular customer (call rarely), 4 = Snoozed / Ordered recently, 5 = Done today
+    total_calls = int(rec.get("total_calls", 0) or 0)
+    last_date = rec.get("last_called_date") or ""
+    row_no = int(rec.get("row_no", 999999) or 999999)
+
+    if due_callback:
+        q_bucket, p_rank = "due_callback", 0
+        p_sort = (0, next_call, total_calls, row_no)
+    elif called_today and st == "missed":
+        q_bucket, p_rank = "missed_today", 1
+        p_sort = (1, -missed_today, last_date, row_no)
+    elif called_today and st in ("picked", "ordered", "snooze"):
+        q_bucket, p_rank = "done_today", 5
+        p_sort = (5, rec.get("last_called_at") or "", row_no)
+    elif snoozed:
+        q_bucket, p_rank = "snoozed", 4
+        p_sort = (4, next_call, row_no)
+    elif is_regular:
+        q_bucket, p_rank = "regular_due", 3
+        p_sort = (3, total_calls, last_date, row_no)
+    else:
+        q_bucket, p_rank = "to_call", 2
+        p_sort = (2, total_calls, last_date, row_no)
+
     out["called_today"] = called_today
     out["missed_today_count"] = missed_today
     out["today_status"] = today_badge
     out["today_status_label"] = today_label
+    out["next_call_date"] = next_call
+    out["next_call_display"] = _fmt_short_date(next_call)
+    out["days_until_next"] = days_until_next
+    out["is_regular"] = is_regular
+    out["is_snoozed"] = snoozed
+    out["is_due_callback"] = due_callback
+    out["queue_bucket"] = q_bucket
+    out["priority_rank"] = p_rank
+    out["_sort_key"] = p_sort
     return out
 
 
@@ -307,7 +385,10 @@ def build_customers_payload(store: dict) -> dict:
     today_str = ist_today_str()
     today_disp = ist_now().strftime("%d-%b-%Y")
     custs = [_enrich_call_state(c, today_str) for c in store.get("customers", [])]
+    custs.sort(key=lambda x: x.pop("_sort_key", (9, 0)))
     non_custs = [_enrich_call_state(n, today_str) for n in store.get("non_customers", [])]
+    for n in non_custs:
+        n.pop("_sort_key", None)
 
     city_counts: dict[str, int] = {}
     area_city_counts: dict[tuple[str, str], int] = {}
@@ -318,6 +399,10 @@ def build_customers_payload(store: dict) -> dict:
     called_today_missed = 0
     never_called = 0
     grade_a_count = 0
+    due_callbacks = 0
+    snoozed_count = 0
+    regular_count = 0
+    to_call_now = 0
 
     for c in custs:
         city = (c.get("city") or "OTHER").upper()
@@ -331,6 +416,15 @@ def build_customers_payload(store: dict) -> dict:
 
         if (c.get("grade") or "").upper() == "A" or (c.get("credit_rating") or "").upper() == "A":
             grade_a_count += 1
+
+        if c.get("is_regular"):
+            regular_count += 1
+        if c.get("is_due_callback"):
+            due_callbacks += 1
+        if c.get("is_snoozed"):
+            snoozed_count += 1
+        if c.get("queue_bucket") in ("due_callback", "missed_today", "to_call"):
+            to_call_now += 1
 
         ts = c["today_status"]
         if ts == "today_picked":
@@ -387,6 +481,10 @@ def build_customers_payload(store: dict) -> dict:
             "called_today_missed": called_today_missed,
             "pending_today": len(custs) - (called_today_picked + called_today_missed),
             "never_called": never_called,
+            "to_call_now": to_call_now,
+            "due_callbacks": due_callbacks,
+            "snoozed_count": snoozed_count,
+            "regular_count": regular_count,
             "grade_a_count": grade_a_count,
             "non_customers_count": len(non_custs),
         },
@@ -410,15 +508,16 @@ def log_contact_call(
     remark: str,
     caller_username: str,
     follow_up_date: str = "",
+    snooze_days: int | None = None,
 ) -> dict:
-    """Record Picked Up / Didn't Pick Up / Note with exact IST timestamp and caller username."""
+    """Record Picked Up / Didn't Pick Up / Snooze / Ordered Recently with IST timestamp and caller username."""
     pool = store.get("customers", []) if kind == "customer" else store.get("non_customers", [])
     target = next((r for r in pool if r.get("id") == contact_id), None)
     if not target:
         raise ValueError(f"{kind} '{contact_id}' not found")
 
-    if status not in ("picked", "missed", "note"):
-        raise ValueError("status must be 'picked', 'missed', or 'note'")
+    if status not in ("picked", "missed", "note", "snooze", "ordered"):
+        raise ValueError("status must be 'picked', 'missed', 'note', 'snooze', or 'ordered'")
 
     now_dt = ist_now()
     ts_iso = now_dt.isoformat(timespec="seconds")
@@ -431,15 +530,46 @@ def log_contact_call(
     target["last_called_display"] = disp
     target["last_called_by"] = caller_username
 
-    if status in ("picked", "missed"):
+    if status in ("picked", "missed", "snooze", "ordered"):
         target["call_status"] = status
         target["total_calls"] = int(target.get("total_calls", 0) or 0) + 1
 
-    if status == "picked":
+    # Compute next_call_date if snooze_days or ordered or follow_up_date supplied
+    days_n = None
+    if snooze_days not in (None, ""):
+        try:
+            days_n = max(1, min(365, int(snooze_days)))
+        except (TypeError, ValueError):
+            days_n = None
+
+    if status == "ordered" and days_n is None and not clean_str(follow_up_date):
+        days_n = 14
+
+    if days_n is not None and kind == "customer":
+        next_dt = (now_dt + datetime.timedelta(days=days_n)).strftime("%Y-%m-%d")
+        target["next_call_date"] = next_dt
+        target["follow_up_date"] = next_dt
+    elif follow_up_date is not None and kind == "customer":
+        fu = clean_str(follow_up_date)
+        if fu or follow_up_date == "":
+            target["follow_up_date"] = fu
+            target["next_call_date"] = fu
+
+    if status in ("picked", "ordered", "snooze"):
         target["last_picked_at"] = ts_iso
-        # Once picked up, reset today's missed streak
         target["missed_today_count"] = 0
         target["missed_today_date"] = date_str
+        if status == "ordered":
+            target["last_ordered_date"] = date_str
+            target["snooze_reason"] = "Ordered recently"
+        elif status == "snooze":
+            target["snooze_reason"] = clean_rem or (f"Call after {days_n} days" if days_n else "Scheduled callback")
+        elif status == "picked" and days_n is None and not clean_str(follow_up_date):
+            # Clear past due callback once picked up without a new future date
+            if clean_str(target.get("next_call_date")) <= date_str:
+                target["next_call_date"] = ""
+                target["follow_up_date"] = ""
+                target["snooze_reason"] = ""
     elif status == "missed":
         target["last_missed_at"] = ts_iso
         if target.get("missed_today_date") == date_str:
@@ -448,15 +578,17 @@ def log_contact_call(
             target["missed_today_count"] = 1
             target["missed_today_date"] = date_str
 
+    default_rem = (
+        f"Ordered recently — next call {_fmt_short_date(target.get('next_call_date', ''))}" if status == "ordered"
+        else f"Call after {days_n} days ({_fmt_short_date(target.get('next_call_date', ''))})" if status == "snooze" and days_n
+        else "Picked up" if status == "picked"
+        else "Didn't pick up" if status == "missed"
+        else ""
+    )
     if clean_rem:
         target["latest_remark"] = clean_rem
-    elif status == "missed" and not target.get("latest_remark"):
-        target["latest_remark"] = "Didn't pick up call"
-
-    if follow_up_date is not None and kind == "customer":
-        fu = clean_str(follow_up_date)
-        if fu or follow_up_date == "":
-            target["follow_up_date"] = fu
+    elif default_rem and (status in ("ordered", "snooze") or not target.get("latest_remark")):
+        target["latest_remark"] = default_rem
 
     hist = target.setdefault("call_history", [])
     hist.insert(0, {
@@ -464,13 +596,25 @@ def log_contact_call(
         "display_time": disp,
         "date": date_str,
         "status": status,
-        "remark": clean_rem or ("Picked up" if status == "picked" else "Didn't pick up" if status == "missed" else ""),
+        "remark": clean_rem or default_rem,
         "called_by": caller_username,
+        "next_call_date": target.get("next_call_date", ""),
     })
     del hist[25:]
 
     save_customers_store(store)
     return _enrich_call_state(target, date_str)
+
+
+def toggle_regular_customer(store: dict, contact_id: str, is_regular: bool | None = None) -> dict:
+    pool = store.get("customers", [])
+    target = next((r for r in pool if r.get("id") == contact_id), None)
+    if not target:
+        raise ValueError(f"customer '{contact_id}' not found")
+    new_val = (not bool(target.get("is_regular"))) if is_regular is None else bool(is_regular)
+    target["is_regular"] = new_val
+    save_customers_store(store)
+    return _enrich_call_state(target, ist_today_str())
 
 
 def _norm_key(s: str) -> str:
@@ -625,6 +769,8 @@ def upsert_contact(store: dict, kind: str, payload: dict) -> dict:
             "gst_number": clean_str(payload.get("gst_number")).upper(),
             "notes": clean_str(payload.get("notes")),
             "follow_up_date": clean_str(payload.get("follow_up_date")),
+            "next_call_date": clean_str(payload.get("follow_up_date")),
+            "is_regular": bool(payload.get("is_regular")),
         }
         if existing:
             existing.update(fields)
