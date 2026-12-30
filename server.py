@@ -15,6 +15,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import auth
+import customers
 import engine
 import pdf_report
 
@@ -218,6 +219,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 xlsx_bytes,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 filename=f"Mehta_Impex_Stock_Analysis_{safe_fn_part(safe_date)}.xlsx",
+            )
+
+        if path == "/api/customers":
+            user = self._require_perm("can_view")
+            if not user:
+                return
+            cstore = customers.ensure_customers_store()
+            return self._send_json(customers.build_customers_payload(cstore))
+
+        if path == "/api/customers/export":
+            user = self._require_perm("can_export")
+            if not user:
+                return
+            cstore = customers.ensure_customers_store()
+            xlsx_bytes = customers.export_customers_excel(cstore)
+            today_slug = customers.ist_today_str()
+            auth.log_event(user["username"], "EXPORT_CUSTOMERS", "Exported Customer Calling & Non-Customers Excel")
+            return self._send_bytes(
+                xlsx_bytes,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                filename=f"Mehta_Impex_Customers_Calling_{today_slug}.xlsx",
             )
 
         if path == "/api/admin/overview":
@@ -773,6 +795,98 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 auth.log_event(user["username"], "DELETE_USER", f"Deleted user '{uname}'")
                 synced, _ = auth.sync_to_cloud(["users.json", "audit_log.json"], f"Delete user {uname} by {user['username']}")
                 return self._send_json({"ok": True, "cloud_synced": synced})
+
+            # --- Customer Calling CRM Endpoints ---
+            if path == "/api/customers/call":
+                user = self._require_perm("can_view")
+                if not user:
+                    return
+                cstore = customers.ensure_customers_store()
+                kind = str(body.get("kind") or "customer").strip().lower()
+                if kind not in ("customer", "non_customer"):
+                    return self._send_json({"error": "kind must be 'customer' or 'non_customer'"}, status=400)
+                cid = str(body.get("id") or "").strip()
+                status_val = str(body.get("status") or "").strip().lower()
+                remark = str(body.get("remark") or "")
+                follow_up = body.get("follow_up_date")
+                try:
+                    updated = customers.log_contact_call(
+                        cstore, kind, cid, status_val, remark, user["username"], follow_up_date=follow_up
+                    )
+                except ValueError as ve:
+                    return self._send_json({"error": str(ve)}, status=400)
+                target_lbl = updated.get("firm_name") or updated.get("person_name") or updated.get("customer_name") or cid
+                status_txt = "Picked Up" if status_val == "picked" else ("Didn't Pick Up" if status_val == "missed" else "Note")
+                auth.log_event(user["username"], "CUSTOMER_CALL", f"{status_txt}: {target_lbl} ({cid}) — {remark[:80]}")
+                customers.schedule_cloud_sync(f"Call log {cid} ({status_val}) by {user['username']}")
+                full_payload = customers.build_customers_payload(cstore)
+                return self._send_json({
+                    "ok": True,
+                    "contact": updated,
+                    "kpis": full_payload["kpis"],
+                    "recent_calls": full_payload["recent_calls"][:50],
+                })
+
+            if path == "/api/customers/save":
+                user = self._current_user()
+                if not user:
+                    return self._send_json({"error": "Authentication required"}, status=401)
+                if not (auth.has_perm(user, "can_upload") or auth.has_perm(user, "can_edit_items")):
+                    return self._send_json({"error": "Permission denied"}, status=403)
+                cstore = customers.ensure_customers_store()
+                kind = str(body.get("kind") or "customer").strip().lower()
+                if kind not in ("customer", "non_customer"):
+                    return self._send_json({"error": "kind must be 'customer' or 'non_customer'"}, status=400)
+                contact_data = body.get("contact") if isinstance(body.get("contact"), dict) else body
+                try:
+                    saved = customers.upsert_contact(cstore, kind, contact_data)
+                except ValueError as ve:
+                    return self._send_json({"error": str(ve)}, status=400)
+                nm = saved.get("firm_name") or saved.get("person_name") or saved.get("customer_name") or saved["id"]
+                auth.log_event(user["username"], "SAVE_CONTACT", f"Saved {kind} {saved['id']} ({nm})")
+                synced, _ = auth.sync_to_cloud(["customers_store.json", "audit_log.json"], f"Save contact {saved['id']} by {user['username']}")
+                return self._send_json({"ok": True, "cloud_synced": synced, "contact": saved})
+
+            if path == "/api/customers/delete":
+                user = self._require_perm("can_delete_items")
+                if not user:
+                    return
+                cstore = customers.ensure_customers_store()
+                kind = str(body.get("kind") or "customer").strip().lower()
+                cid = str(body.get("id") or "").strip()
+                removed = customers.delete_contact(cstore, kind, cid)
+                if not removed:
+                    return self._send_json({"error": "Contact not found"}, status=404)
+                nm = removed.get("firm_name") or removed.get("person_name") or cid
+                auth.log_event(user["username"], "DELETE_CONTACT", f"Deleted {kind} {cid} ({nm})")
+                synced, _ = auth.sync_to_cloud(["customers_store.json", "audit_log.json"], f"Delete contact {cid} by {user['username']}")
+                return self._send_json({"ok": True, "cloud_synced": synced})
+
+            if path == "/api/customers/import":
+                user = self._require_perm("can_upload")
+                if not user:
+                    return
+                import base64
+                filename = os.path.basename(str(body.get("filename") or "Customer_Master.xlsx"))
+                b64 = str(body.get("content_base64") or "")
+                if "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                try:
+                    raw_bytes = base64.b64decode(b64, validate=True)
+                    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+                        return self._send_json({"error": "File exceeds 12 MB limit"}, status=413)
+                    replace_mode = "replace" if str(body.get("mode") or "merge") == "replace" else "merge"
+                    cstore = customers.ensure_customers_store()
+                    res = customers.import_customer_workbook(cstore, raw_bytes, filename, replace_mode=replace_mode)
+                except Exception as exc:
+                    return self._send_json({"error": f"Failed to import Customer Excel: {exc}"}, status=400)
+                auth.log_event(
+                    user["username"],
+                    "IMPORT_CUSTOMERS",
+                    f"Imported {filename}: {res['total_customers']} customers ({res['added_customers']} new), {res['total_non_customers']} non-customers",
+                )
+                synced, _ = auth.sync_to_cloud(["customers_store.json", "audit_log.json"], f"Import customers {filename} by {user['username']}")
+                return self._send_json({"ok": True, "cloud_synced": synced, **res, "payload": customers.build_customers_payload(cstore)})
 
         return self._send_json({"error": "Unknown endpoint"}, status=404)
 

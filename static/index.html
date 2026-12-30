@@ -57,12 +57,25 @@
         <button class="btn btn-primary" id="btnExportPdf" title="Download What to Order / Priority Refill PDF">What to Order PDF</button>
         <button class="btn btn-outline" id="btnExportStockPdf" title="Download 1-page Current Stock Report PDF">Stock Report PDF</button>
         <button class="btn btn-success" id="btnExportExcel" title="Download full Excel workbook">Excel</button>
+
+        <button class="btn btn-primary" id="btnCrmAdd" hidden>+ Add Contact</button>
+        <button class="btn btn-outline" id="btnCrmImport" hidden>Import Excel</button>
+        <button class="btn btn-success" id="btnCrmExport" hidden>Export Calling Excel</button>
+        <button class="btn btn-outline" id="btnCrmRefresh" hidden title="Sync live calls from team members">↻ Refresh Calls</button>
+
         <button class="btn btn-admin" id="btnAdminPortal" hidden>Admin Portal</button>
         <span class="user-badge" id="userBadge"></span>
         <button class="btn btn-outline btn-sm" id="btnLogout">Logout</button>
       </div>
     </header>
 
+    <!-- Primary Workspace Switcher -->
+    <nav class="ws-nav card" id="workspaceNav">
+      <button type="button" class="ws-tab active" data-ws="stock">📦 Stock Analysis Dashboard</button>
+      <button type="button" class="ws-tab" data-ws="crm">📞 Customer Calling &amp; Contacts <span class="badge-pill" id="wsCrmBadge">179 + 45</span></button>
+    </nav>
+
+    <div id="stockWorkspace">
     <!-- Prominent Search Bar with Category Filter -->
     <section class="search-hero card">
       <div class="search-input-wrap">
@@ -133,6 +146,82 @@
         </table>
       </div>
     </section>
+    </div>
+
+    <!-- CUSTOMER DIRECTORY & CALLING WORKSPACE -->
+    <div id="crmWorkspace" hidden>
+      <section class="count-grid" id="crmKpiGrid"></section>
+
+      <section class="controls-card card">
+        <div class="view-toolbar">
+          <div class="view-tabs" id="crmTabs">
+            <button type="button" class="view-tab active" data-crmtab="customers">Customers <span class="badge-pill" id="crmTabCustCount">179</span></button>
+            <button type="button" class="view-tab" data-crmtab="non_customers">Non-Customers &amp; Vendors <span class="badge-pill" id="crmTabNonCount">45</span></button>
+            <button type="button" class="view-tab" data-crmtab="log">Call Activity Log</button>
+          </div>
+          <div class="item-sub" id="crmShowingCount" style="font-weight:700"></div>
+        </div>
+
+        <div id="crmCustomerFilters">
+          <div class="crm-filters-row">
+            <input type="search" id="crmSearch" class="crm-search-input" placeholder="Search firm name, customer, phone number, area, city, GST, or remark..." autocomplete="off" />
+            <div id="crmCityWrap">
+              <select id="crmCityFilter" class="top-select" title="Filter by City (Vadodara vs Other Cities)"></select>
+            </div>
+            <div id="crmAreaWrap">
+              <select id="crmAreaFilter" class="top-select" title="Filter by Area"></select>
+            </div>
+            <div>
+              <select id="crmCallFilter" class="top-select" title="Filter by today's calling status">
+                <option value="ALL">All Call Statuses</option>
+                <option value="pending_today">Not Called Today (Pending)</option>
+                <option value="today_missed">Didn't Pick Up Today (Retry)</option>
+                <option value="today_picked">Picked Up Today (Done)</option>
+                <option value="never_called">Never Called Yet</option>
+                <option value="called_earlier">Called Earlier Days</option>
+              </select>
+            </div>
+            <div id="crmGradeWrap">
+              <select id="crmGradeFilter" class="top-select" title="Filter by Grade / Credit Rating">
+                <option value="ALL">All Grades / Credit</option>
+                <option value="GRADE_A">Grade A Accounts</option>
+                <option value="CREDIT_A">Credit A</option>
+                <option value="CREDIT_B">Credit B</option>
+                <option value="CREDIT_C">Credit C</option>
+                <option value="CREDIT_D">Credit D</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="cat-pills-row" id="crmCityChips" style="margin-top:8px"></div>
+          <div class="cat-pills-row" id="crmNonTypeChips" style="margin-top:8px" hidden></div>
+        </div>
+
+        <div class="crm-cards-grid" id="crmList"></div>
+
+        <div id="crmLogWrap" hidden>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <button type="button" class="cat-pill active" id="crmLogFilterToday">Today's Calls</button>
+            <button type="button" class="cat-pill" id="crmLogFilterAll">All Call History</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date &amp; Time</th>
+                  <th>Called By</th>
+                  <th>Type</th>
+                  <th>Contact / Firm / Area</th>
+                  <th>Status</th>
+                  <th>Remark</th>
+                </tr>
+              </thead>
+              <tbody id="crmLogBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 
   <!-- MODAL: UNIFIED ALL-IN-ONE SMART UPLOAD (AUTO-DETECTS FILE TYPE) -->
@@ -452,7 +541,166 @@
     </div>
   </div>
 
+  <!-- MODAL: CALL HISTORY FOR CONTACT -->
+  <div class="modal-backdrop" id="modalCallHistory" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3 id="callHistTitle">Call History</h3>
+        <button class="icon-close" data-close="modalCallHistory">&times;</button>
+      </div>
+      <div class="modal-body" id="callHistBody" style="max-height:60vh;overflow-y:auto"></div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close="modalCallHistory">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD / EDIT CUSTOMER OR NON-CUSTOMER -->
+  <div class="modal-backdrop" id="modalCustEdit" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3 id="custModalTitle">Edit Contact</h3>
+        <button class="icon-close" data-close="modalCustEdit">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr">
+          <div class="form-field">
+            <label>Contact Category</label>
+            <select id="custKindSelect" class="select-full">
+              <option value="customer">Customer</option>
+              <option value="non_customer">Non-Customer / Vendor</option>
+            </select>
+          </div>
+          <div class="form-field cust-only-field">
+            <label>Firm Name</label>
+            <input type="text" id="cFirm" placeholder="e.g. EKTA MIRROR" />
+          </div>
+          <div class="form-field noncust-only-field" hidden>
+            <label>Type (Tempo / Cutter / Labour / Vendor)</label>
+            <input type="text" id="cType" placeholder="Tempo" />
+          </div>
+          <div class="form-field">
+            <label id="lblCName">Customer Name</label>
+            <input type="text" id="cName" placeholder="Contact person name" />
+          </div>
+        </div>
+
+        <div class="form-grid noncust-only-field" hidden>
+          <div class="form-field" style="grid-column:span 2">
+            <label>Description / Service</label>
+            <input type="text" id="cDesc" placeholder="e.g. Glass Tempo 2.5 Tons" />
+          </div>
+        </div>
+
+        <div class="form-grid" style="grid-template-columns:repeat(3,1fr)">
+          <div class="form-field">
+            <label>Phone 1</label>
+            <input type="text" id="cPhone1" placeholder="10-digit mobile" />
+          </div>
+          <div class="form-field">
+            <label>Phone 2</label>
+            <input type="text" id="cPhone2" placeholder="Optional alternate" />
+          </div>
+          <div class="form-field cust-only-field">
+            <label>Phone 3</label>
+            <input type="text" id="cPhone3" placeholder="Optional 3rd number" />
+          </div>
+        </div>
+
+        <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr">
+          <div class="form-field">
+            <label>Area</label>
+            <input type="text" id="cArea" placeholder="e.g. GORWA / TANDALJA / ANAND" />
+          </div>
+          <div class="form-field cust-only-field">
+            <label>City</label>
+            <input type="text" id="cCity" placeholder="e.g. VADODARA" />
+          </div>
+          <div class="form-field cust-only-field">
+            <label>PIN Code</label>
+            <input type="text" id="cPin" placeholder="390016" />
+          </div>
+        </div>
+
+        <div class="form-grid cust-only-field" style="grid-template-columns:2fr 1fr 1fr 1fr">
+          <div class="form-field">
+            <label>GST Number</label>
+            <input type="text" id="cGst" />
+          </div>
+          <div class="form-field">
+            <label>Grade</label>
+            <input type="text" id="cGrade" placeholder="A" />
+          </div>
+          <div class="form-field">
+            <label>Credit Rating</label>
+            <input type="text" id="cCredit" placeholder="A / B / C / D" />
+          </div>
+          <div class="form-field">
+            <label>Follow-Up Date</label>
+            <input type="text" id="cFollowUp" placeholder="e.g. 02-Jan" />
+          </div>
+        </div>
+
+        <div class="form-field cust-only-field">
+          <label>Full Address</label>
+          <input type="text" id="cAddress" placeholder="Shop / complex / landmark / city" />
+        </div>
+
+        <div class="form-grid">
+          <div class="form-field">
+            <label>Account / Static Notes</label>
+            <input type="text" id="cNotes" placeholder="Partners, terms, remarks..." />
+          </div>
+          <div class="form-field">
+            <label>Latest Call Remark</label>
+            <input type="text" id="cLatestRemark" placeholder="Latest calling update..." />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" id="btnDeleteContact" style="color:var(--danger);border-color:var(--danger)">Delete</button>
+        <div class="modal-btns">
+          <button type="button" class="btn btn-outline" data-close="modalCustEdit">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btnSaveContact">Save Contact</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: IMPORT CUSTOMER EXCEL -->
+  <div class="modal-backdrop" id="modalCustImport" hidden>
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Import / Update Customer Master Excel</h3>
+        <button class="icon-close" data-close="modalCustImport">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="upload-zone" id="custDropZone">
+          <input type="file" id="custFileInput" accept=".xlsx" />
+          <div class="upload-zone-text">
+            <b>Drag &amp; drop</b> Customer Master <b>.xlsx</b> here, or <u>click to browse</u><br/>
+            <span style="font-weight:400;font-size:11.5px;color:var(--muted)">Reads Master Database &amp; Non-Customers sheets while keeping live call history</span>
+          </div>
+        </div>
+        <div class="form-field" style="margin-top:10px">
+          <label>Import Mode</label>
+          <select id="custImportMode" class="select-full">
+            <option value="merge">Merge &amp; Preserve Existing Call Logs / Timestamps (Recommended)</option>
+            <option value="replace">Replace Lists With Uploaded Sheets (Keep matched call logs)</option>
+          </select>
+        </div>
+        <div class="parse-preview" id="custImportPreview" style="margin-top:8px"></div>
+        <div class="upload-error-box" id="custImportError" hidden></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" data-close="modalCustImport">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitCustImport">Import Excel</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" hidden></div>
+  <script src="/crm.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

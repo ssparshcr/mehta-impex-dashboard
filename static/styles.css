@@ -592,3 +592,244 @@ body {
   border: 1px solid var(--border);
   color: var(--text);
 }
+
+/* Primary Workspace Switcher & Customer Calling CRM */
+.ws-nav {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.ws-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all .15s;
+}
+.ws-tab:hover { border-color: var(--primary); }
+.ws-tab.active {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+.ws-tab.active .badge-pill {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.crm-filters-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 10px;
+}
+.crm-search-input {
+  flex: 1 1 260px;
+  min-width: 200px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.crm-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(430px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+@media (max-width: 560px) {
+  .crm-cards-grid { grid-template-columns: 1fr; }
+}
+
+.crm-card {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border);
+  background: var(--surface-alt);
+  border-radius: 10px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.crm-card.card-picked { border-left-color: #16a34a; background: rgba(22, 163, 74, 0.05); }
+.crm-card.card-missed { border-left-color: #d97706; background: rgba(245, 158, 11, 0.06); }
+
+.crm-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.crm-firm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.crm-firm-name {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+}
+.crm-contact-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.grade-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.grade-pill.gp-a { background: rgba(37, 99, 235, 0.14); color: var(--primary); border-color: rgba(37, 99, 235, 0.35); }
+.grade-pill.gp-type { background: rgba(124, 58, 237, 0.14); color: var(--purple); border-color: rgba(124, 58, 237, 0.35); }
+.grade-pill.gp-fu { background: rgba(245, 158, 11, 0.15); color: #b45309; border-color: rgba(245, 158, 11, 0.4); }
+
+.call-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.cb-picked { background: rgba(22, 163, 74, 0.14); color: #15803d; border: 1px solid rgba(22, 163, 74, 0.35); }
+.cb-missed { background: rgba(245, 158, 11, 0.16); color: #b45309; border: 1px solid rgba(245, 158, 11, 0.45); }
+.cb-earlier { background: rgba(37, 99, 235, 0.12); color: var(--primary); border: 1px solid rgba(37, 99, 235, 0.3); }
+.cb-none { background: var(--surface); color: var(--muted); border: 1px solid var(--border); }
+[data-theme="dark"] .cb-picked { color: #4ade80; }
+[data-theme="dark"] .cb-missed { color: #fbbf24; }
+
+.crm-phones-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.phone-group { display: inline-flex; align-items: center; gap: 3px; }
+.phone-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--primary);
+  font-weight: 700;
+  font-size: 12.5px;
+  text-decoration: none;
+}
+.phone-chip:hover { border-color: var(--primary); }
+.copy-mini-btn, .wa-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  text-decoration: none;
+}
+.wa-chip { color: #16a34a; border-color: rgba(22, 163, 74, 0.35); }
+.wa-chip:hover, .copy-mini-btn:hover { border-color: var(--primary); color: var(--text); }
+
+.crm-sub-meta { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.crm-remark-live {
+  font-size: 12.5px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(22, 163, 74, 0.1);
+  border: 1px solid rgba(22, 163, 74, 0.25);
+  color: var(--text);
+}
+.crm-remark-legacy {
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  color: var(--muted);
+}
+
+.crm-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.quick-remark-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.quick-remark-chip:hover { border-color: var(--primary); color: var(--primary); }
+
+.crm-call-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 2px;
+}
+.crm-remark-input {
+  flex: 1 1 200px;
+  min-width: 150px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.btn-call-picked {
+  background: #16a34a;
+  color: #fff;
+  border: none;
+  padding: 7px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-call-picked:hover { background: #15803d; }
+.btn-call-missed {
+  background: #d97706;
+  color: #fff;
+  border: none;
+  padding: 7px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-call-missed:hover { background: #b45309; }
+.btn-call-picked:disabled, .btn-call-missed:disabled { opacity: 0.6; cursor: wait; }
+.crm-empty { padding: 30px; text-align: center; color: var(--muted); font-weight: 600; }

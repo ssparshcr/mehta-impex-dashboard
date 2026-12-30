@@ -28,6 +28,8 @@
     return !!p.is_admin || !!p[perm];
   }
 
+  window.MI_SHARED = { showToast, esc, canPerm };
+
   function applyPermissions() {
     const isAdmin = canPerm("is_admin");
     const canUpload = canPerm("can_upload");
@@ -46,6 +48,7 @@
       const roleLbl = isAdmin ? "Admin" : "View & Upload";
       $("userBadge").textContent = `${CURRENT_USER.username} (${roleLbl})`;
     }
+    window.MI_CRM?.refreshPermissions?.();
   }
 
   function showToast(msg) {
@@ -83,6 +86,7 @@
     $("appShell").hidden = false;
     applyPermissions();
     await fetchDashboard();
+    window.MI_CRM?.onAuthenticated?.();
   }
 
   $("loginForm").addEventListener("submit", async (e) => {
@@ -108,12 +112,14 @@
     $("appShell").hidden = false;
     applyPermissions();
     await fetchDashboard();
+    window.MI_CRM?.onAuthenticated?.();
   });
 
   $("btnLogout").addEventListener("click", async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     CURRENT_USER = null;
     DATA = null;
+    window.MI_CRM?.onLoggedOut?.();
     $("appShell").hidden = true;
     $("loginScreen").hidden = false;
   });
@@ -137,7 +143,9 @@
     if (!DATA) return;
     const k = DATA.kpis;
     const outwardTill = DATA.outward_updated_till || (DATA.periods?.length ? DATA.periods[DATA.periods.length - 1].label : "Latest");
-    $("metaSubtitle").textContent = `Current Stock: ${DATA.stock_as_of || "Latest"} • Inward/Outward till: ${outwardTill} (${DATA.periods.length} Periods, ${DATA.total_equiv_months} mo) • ${k.total_skus} SKUs • ${k.multi_size_family_count || 0} Multi-Size Families`;
+    if (!$("stockWorkspace").hidden) {
+      $("metaSubtitle").textContent = `Current Stock: ${DATA.stock_as_of || "Latest"} • Inward/Outward till: ${outwardTill} (${DATA.periods.length} Periods, ${DATA.total_equiv_months} mo) • ${k.total_skus} SKUs • ${k.multi_size_family_count || 0} Multi-Size Families`;
+    }
     $("badgeUploads").textContent = DATA.uploads_count ?? UPLOADS_LIST.length ?? 0;
 
     const needRefillCount = k.critical_count + k.reorder_count + k.out_of_stock_count;
